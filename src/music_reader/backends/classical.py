@@ -173,7 +173,9 @@ class ClassicalBackend:
         comps = cvsym.extract_components(residual, sp_med)
         by_staff = _assign(comps, staves)
         beams = cvsym.find_beams(residual, sp_med)
-        holes = cvsym.find_holes(cv2.bitwise_and(bw, cv2.bitwise_not(beams)), sp_med)
+        half_holes: list[cvsym.Head] = []
+        holes = cvsym.find_holes(cv2.bitwise_and(bw, cv2.bitwise_not(beams)), sp_med, half_out=half_holes)
+        holes.extend(half_holes)
         systems = []
         for si, group in enumerate(groups):
             results = []

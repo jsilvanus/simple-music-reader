@@ -55,7 +55,7 @@ def export_abc(score: Score, title: str | None = None) -> str:
         return "\n".join(out) + "\n"
 
     key = score.key
-    bars: list[str] = []
+    bars: list[tuple[bool, str, bool]] = []
     for m in voice.measures:
         # accidental state is per bar: (step, octave) -> alter in force
         state: dict[tuple[str, int], int] = {}
@@ -68,11 +68,19 @@ def export_abc(score: Score, title: str | None = None) -> str:
             if run:
                 run -= 1
             toks.append(_event_token(e, key, state, unit))
-        bars.append(" ".join(toks))
+        bars.append((m.repeat_start, " ".join(toks), m.repeat_end))
     body: list[str] = []
     for i in range(0, len(bars), 4):
-        chunk = " | ".join(b for b in bars[i : i + 4])
-        body.append(chunk + (" |]" if i + 4 >= len(bars) else " |"))
+        chunk_bars = bars[i : i + 4]
+        parts = []
+        for j, (rep_s, txt, rep_e) in enumerate(chunk_bars):
+            is_last = i + j == len(bars) - 1
+            end_bar = ":|" if rep_e else ("|]" if is_last else "|")
+            if rep_s:
+                parts.append(f"|: {txt} {end_bar}")
+            else:
+                parts.append(f"{txt} {end_bar}")
+        body.append(" ".join(parts))
     out.extend(body)
     return "\n".join(out) + "\n"
 

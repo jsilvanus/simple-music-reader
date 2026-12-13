@@ -70,6 +70,7 @@ class Head:
     y1: float
     ink: float  # fraction of the head blob that is ink: ~1 filled, ~0.6 hollow
     hollow: bool = False
+    half: bool = False
 
 
 def find_heads(c: Comp, sp: float) -> list[Head]:
@@ -136,7 +137,7 @@ def _solidity(region: np.ndarray) -> float:
     return float(cv2.contourArea(cnt) / hull) if hull > 0 else 0.0
 
 
-def find_holes(bw: np.ndarray, sp: float) -> list[Head]:
+def find_holes(bw: np.ndarray, sp: float, half_out: Optional[list[Head]] = None) -> list[Head]:
     """Hollow note heads found as small enclosed white regions of the page *with* staff lines in place.
 
     A hollow head sitting between two lines is tangent to both, so removing the lines breaks its ring;
@@ -186,6 +187,13 @@ def find_holes(bw: np.ndarray, sp: float) -> list[Head]:
                 cy = (top_h[6] + bot_h[6]) / 2
                 out.append(Head(cx, cy, tot_x0 - pad_x, tot_y0 - pad_y, tot_x1 + pad_x, tot_y1 + pad_y, 0.6, True))
                 break
+    if half_out is not None:
+        for j, h1 in enumerate(small_split):
+            if j in used:
+                continue
+            x, y, w, h, a, cx, cy = h1
+            if 0.10 * sp * sp <= a <= 0.5 * sp * sp and 0.45 * sp <= w <= 1.3 * sp and 0.2 * sp <= h <= 0.6 * sp:
+                half_out.append(Head(cx, cy, x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True, half=True))
     return out
 
 
@@ -302,6 +310,7 @@ class Item:
     notes: list = field(default_factory=list)
     graces: list = field(default_factory=list)  # grace-note Items leaning on this note
     tuplet: Optional[tuple] = None  # (actual, normal)
+    bar_kind: str = "|"  # "|" | ":|" | "|:" | ":|:"
 
 
 @dataclass
@@ -337,7 +346,12 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
 
     # ---- header: clef, key signature, time signature -------------------------------
     header_end = float(staff.x0)
-    clef = next((c for c in rest if c.x0 < staff.x0 + 8 * sp and c.h >= 2.2 * sp and 0.8 * sp <= c.w <= 3.5 * sp), None)
+    clef = next(
+        (c for c in rest
+         if c.x0 < staff.x0 + 8 * sp and c.h >= 2.2 * sp and 0.8 * sp <= c.w <= 3.5 * sp
+         and staff.top - 1.5 * sp <= c.cy <= staff.bottom + 1.5 * sp),
+        None,
+    )
     if clef is None:
         diag("CLEF_MISSING", "warning", "no clef found at the start of the staff; treble clef assumed")
     else:
@@ -422,7 +436,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 _mark(res, "time", (bx0, by0, bx1, by1), "time signature (digits not read)")
                 header_end = bx1
                 idx = tail.index(cluster[-1]) + 1
-            elif s0.x0 - header_end <= 3.0 * sp and looks_like_time(s0):
+            elif s0.x0 - header_end <= 3.0 * sp and looks_like_time(s0) and not any(not h.hollow for h in heads_of(s0)):
                 res.time_sig_seen = True  # two touching digits whose reading failed
                 _mark(res, "time", s0.bbox, "time signature (digits not read)")
                 header_end = s0.x1
@@ -446,7 +460,9 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     frags: list[Comp] = []
     # hollow heads found as enclosed white regions, attached to the component that holds their stem
     double_bars = [(min(b1.x0, b2.x0), max(b1.x1, b2.x1)) for i, b1 in enumerate(bars) for b2 in bars[i + 1:] if abs(b1.cx - b2.cx) <= 1.2 * sp]
-    my_holes = [h for h in (holes or []) if staff.top - 5 * sp <= h.cy <= staff.bottom + 5 * sp and h.cx > header_end and not any(x0 - 0.2 * sp <= h.cx <= x1 + 0.2 * sp for x0, x1 in double_bars)]
+    all_holes = [h for h in (holes or []) if staff.top - 5 * sp <= h.cy <= staff.bottom + 5 * sp and h.cx > header_end and not any(x0 - 0.2 * sp <= h.cx <= x1 + 0.2 * sp for x0, x1 in double_bars)]
+    my_holes = [h for h in all_holes if not h.half]
+    half_holes = [h for h in all_holes if h.half]
     comp_heads: dict[int, list[Head]] = {c.id: ([] if classify_accidental(c, sp) else list(heads_of(c))) for c in content}
     standalone: list[Head] = []
     for hole in my_holes:
@@ -469,6 +485,34 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 standalone.append(hole)
         else:
             standalone.append(hole)
+    for c in content:
+        if comp_heads[c.id] or c.h < 2.2 * sp or c.w > 0.7 * sp or classify_accidental(c, sp):
+            continue
+        matched = False
+        for hh in half_holes:
+            if not (c.x0 - 1.2 * sp <= hh.cx <= c.x1 + 1.2 * sp):
+                continue
+            if min(abs(hh.cy - c.y0), abs(hh.cy - c.y1)) > 0.7 * sp:
+                continue
+            line = min(staff.lines, key=lambda ly: abs(hh.cy - ly))
+            if abs(hh.cy - line) <= 0.6 * sp:
+                comp_heads[c.id].append(Head(hh.cx, float(line), hh.x0, line - 0.5 * sp, hh.x1, line + 0.5 * sp, 0.6, True))
+                matched = True
+                break
+        if matched:
+            continue
+        # Broken-ring hollow head: stem + detached arc fragment (e.g. space-sitting half note)
+        for f in content:
+            if f is c or comp_heads[f.id] or classify_accidental(f, sp):
+                continue
+            if not (0.25 * sp <= f.w <= 0.95 * sp and 0.3 * sp <= f.h <= 1.4 * sp):
+                continue
+            gap_x = max(f.x0 - c.x1, c.x0 - f.x1)
+            comb_w = max(c.x1, f.x1) - min(c.x0, f.x0)
+            if 0 <= gap_x <= 0.4 * sp and 0.8 * sp <= comb_w <= 1.6 * sp and min(abs(f.cy - c.y0), abs(f.cy - c.y1)) <= 0.8 * sp:
+                cy = float(min(staff.lines, key=lambda ly: abs(f.cy - ly))) if f.h < 0.5 * sp and min(abs(f.cy - ly) for ly in staff.lines) <= 0.6 * sp else f.cy
+                comp_heads[c.id].append(Head((c.cx + f.cx) / 2, cy, min(c.x0, f.x0), f.y0, max(c.x1, f.x1), f.y1, 0.6, True))
+                break
     graces: list[Item] = []
     tri_digits: list[Comp] = []
     tri_brackets: list[Comp] = []
@@ -476,7 +520,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     def other(c, c_next=None):
         """A component that holds no note head: accidental, dot, tie, rest, grace note or leftover.
         Returns the number of components consumed (1 or 2)."""
-        gh = find_grace_head(c, sp) if _classify_rest(c, staff) is None else None  # an eighth rest has a filled dot too
+        gh = find_grace_head(c, sp) if (_classify_rest(c, staff) is None and classify_accidental(c, sp) is None) else None  # an eighth rest or accidental is not a grace note
         if gh is not None:
             g = _grace_item(staff, c, gh, base, ledgers, res)
             if g is not None:
@@ -513,9 +557,14 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             _mark(res, "unknown", c.bbox, "?", 0.0)
         return 1
 
+    bar_items, repeat_dot_ids = _detect_repeat_bars(bars, content, header_end, staff)
+
     c_idx = 0
     while c_idx < len(content):
         c = content[c_idx]
+        if c.id in repeat_dot_ids:
+            c_idx += 1
+            continue
         heads = comp_heads[c.id]
         if heads:
             for h in heads:
@@ -544,7 +593,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         if it is not None:
             notes.append(it)
 
-    tri_groups = _triplet_groups(notes + [i for i in res.items if i.kind == "rest"], tri_digits, tri_brackets, sp, other, res)
+    tri_groups = _triplet_groups(notes + [i for i in res.items if i.kind == "rest"], tri_digits, tri_brackets, sp, other, res, bars)
 
     for kind, c in accs:
         target = _nearest_note(notes, c, sp)
@@ -600,20 +649,59 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         else:
             diag("GRACE_NOTE_ORPHAN", "info", "grace note with no note after it; ignored")
     res.items.extend(merged)
-    for c in bars:
-        if c.x0 < header_end - 0.5 * sp:
-            continue  # system line or clef remnant
-        res.items.append(Item("bar", c.cx, c.bbox, 1.0, c.id))
-        _mark(res, "bar", c.bbox, "|")
+    for it in bar_items:
+        res.items.append(it)
+        _mark(res, "bar", it.bbox, it.bar_kind)
     res.items.sort(key=lambda i: i.x)
-    # collapse barlines closer than 1.5sp (double / final barline)
-    out: list[Item] = []
-    for it in res.items:
-        if it.kind == "bar" and out and out[-1].kind == "bar" and it.x - out[-1].x <= 1.5 * sp:
-            continue
-        out.append(it)
-    res.items = out
     return res
+
+
+def _detect_repeat_bars(bars: list[Comp], content: list[Comp], header_end: float, staff: Staff) -> tuple[list[Item], set[int]]:
+    """Group adjacent barlines into single/double bars and classify repeat signs (:|, |:, :|:) by their dots."""
+    sp = staff.spacing
+    valid = sorted((c for c in bars if c.x0 >= header_end - 0.5 * sp), key=lambda c: c.x0)
+    clusters: list[list[Comp]] = []
+    for c in valid:
+        if clusters and c.cx - clusters[-1][-1].cx <= 1.5 * sp:
+            clusters[-1].append(c)
+        else:
+            clusters.append([c])
+    y_top = (staff.lines[1] + staff.lines[2]) / 2
+    y_bot = (staff.lines[2] + staff.lines[3]) / 2
+    dots = [c for c in content if 0.15 * sp <= c.w <= 0.7 * sp and 0.15 * sp <= c.h <= 0.7 * sp
+            and (abs(c.cy - y_top) <= 0.45 * sp or abs(c.cy - y_bot) <= 0.45 * sp)]
+
+    def _dot_pair(xa: float, xb: float) -> list[Comp]:
+        cands = [d for d in dots if xa <= d.cx <= xb]
+        tops = [d for d in cands if abs(d.cy - y_top) <= 0.45 * sp]
+        bots = [d for d in cands if abs(d.cy - y_bot) <= 0.45 * sp]
+        for t in tops:
+            for b in bots:
+                if abs(t.cx - b.cx) <= 0.4 * sp:
+                    return [t, b]
+        return []
+
+    items: list[Item] = []
+    used_dots: set[int] = set()
+    for grp in clusters:
+        bx0 = min(c.x0 for c in grp)
+        bx1 = max(c.x1 for c in grp)
+        by0 = min(c.y0 for c in grp)
+        by1 = max(c.y1 for c in grp)
+        kind = "|"
+        if len(grp) >= 2:
+            left = _dot_pair(bx0 - 1.5 * sp, bx0)
+            right = _dot_pair(bx1, bx1 + 1.5 * sp)
+            if left and right:
+                kind = ":|:"
+            elif left:
+                kind = ":|"
+            elif right:
+                kind = "|:"
+            for d in left + right:
+                used_dots.add(d.id)
+        items.append(Item("bar", (bx0 + bx1) / 2, (bx0, by0, bx1, by1), 1.0, grp[0].id, bar_kind=kind))
+    return items, used_dots
 
 
 
@@ -666,6 +754,22 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
     if first is not None and first.x0 - header_end <= 3.0 * sp:
         if _is_common_time(first, staff):
             return "4/4", 0.8, "common time 4/4", first.bbox, first.x1, 1
+        # A common-time C can be split by staff-line removal into left spine + right tips
+        c_grp = [first]
+        for nxt in tail[idx + 1 : idx + 4]:
+            if nxt.y0 >= staff.top - 0.6 * sp and nxt.y1 <= staff.bottom + 0.6 * sp and nxt.x0 - max(c.x1 for c in c_grp) <= 0.5 * sp:
+                c_grp.append(nxt)
+                cx0, cy0 = min(c.x0 for c in c_grp), min(c.y0 for c in c_grp)
+                cx1, cy1 = max(c.x1 for c in c_grp), max(c.y1 for c in c_grp)
+                if cx1 - cx0 <= 3.5 * sp and cy1 - cy0 <= 3.6 * sp:
+                    cm = np.zeros((cy1 - cy0, cx1 - cx0), bool)
+                    for c in c_grp:
+                        cm[c.y0 - cy0 : c.y1 - cy0, c.x0 - cx0 : c.x1 - cx0] |= c.mask
+                    mc = Comp(-1, cx0, cy0, cx1, cy1, int(cm.sum()), cm)
+                    if _is_common_time(mc, staff):
+                        return "4/4", 0.8, "common time 4/4", mc.bbox, mc.x1, len(c_grp)
+            else:
+                break
         if len(cluster) == 1 and _is_cut_time(first, sp):
             return "2/2", 0.8, "cut time 2/2", first.bbox, first.x1, 1
     if not cluster:
@@ -720,9 +824,9 @@ def _is_common_time(c: Comp, staff: Staff) -> bool:
     if cvdigits.hole_count(m, min_area=max(2.0, 0.004 * h * h)) > 0:
         return False
     left = max((longest_run(m[:, x]) for x in range(max(1, int(0.3 * w)))), default=0)
-    mid_right = m[int(0.35 * h) : int(0.65 * h), int(0.7 * w) :]
-    top_right, bottom_right = m[: int(0.3 * h), int(0.5 * w) :], m[int(0.7 * h) :, int(0.5 * w) :]
-    return bool(left >= 0.5 * h and not mid_right.any() and top_right.any() and bottom_right.any()
+    mid_right_open = not m[int(0.35 * h) : int(0.75 * h), int(0.75 * w) :].any(axis=1).all()
+    top_right, bottom_right = m[: int(0.35 * h), int(0.5 * w) :], m[int(0.65 * h) :, int(0.5 * w) :]
+    return bool(left >= 0.5 * h and mid_right_open and top_right.any() and bottom_right.any()
                 and not _is_cut_time(c, sp))
 
 
@@ -787,10 +891,10 @@ def _is_cut_time(c: Comp, sp: float) -> bool:
 
 def _is_barline(c: Comp, staff: Staff) -> bool:
     sp = staff.spacing
-    if c.w > 1.0 * sp or c.h < 0.8 * staff.height:
+    if c.w > 1.0 * sp or c.h < 0.85 * staff.height:
         return False
     # a barline spans the whole staff (stems end somewhere inside or outside it)...
-    if not (c.y0 <= staff.top + 0.6 * sp and c.y1 >= staff.bottom - 0.6 * sp):
+    if not (c.y0 <= staff.top + 0.35 * sp and c.y1 >= staff.bottom - 0.35 * sp):
         return False
     # ...and is one straight vertical stroke (a zigzag quarter rest is as tall but not straight)
     return max(longest_run(c.mask[:, x]) for x in range(c.w)) >= 0.9 * c.h
@@ -883,7 +987,8 @@ def _is_straight_stroke(c: Comp, sp: float) -> bool:
     return max(centres) - min(centres) <= max(1.5, 0.15 * sp)
 
 
-def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp], sp: float, other, res: StaffResult):
+def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp], sp: float, other, res: StaffResult,
+                    bars: Optional[list[Comp]] = None):
     """Find the three columns each "3" belongs to. A digit that does not sit beyond the stems of three neighbouring
     columns is handed back to ``other`` (and read as whatever else it may be); so is a stroke that is no bracket."""
     columns: list[list[Item]] = []
@@ -899,6 +1004,15 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
             if used & {i, i + 1, i + 2}:
                 continue
             xa, xb = columns[i][0].x, columns[i + 2][0].x
+            if bars and any(xa < b.cx < xb for b in bars):
+                continue
+            beamed = sum(1 for k in range(i, i + 3) for it in columns[k] if it.flags > 0) >= 2
+            has_bracket = any(
+                abs(b.cy - d.cy) <= 1.3 * sp and xa - 1.5 * sp <= b.cx <= xb + 1.5 * sp
+                for b in brackets
+            )
+            if not beamed and not has_bracket:
+                continue
             off = abs(d.cx - (xa + xb) / 2)
             if off > max(1.2 * sp, 0.35 * (xb - xa)):
                 continue

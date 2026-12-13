@@ -47,7 +47,11 @@ def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature,
         for it in res.items:
             src = Source(page, it.bbox, system, res.staff.index, it.comp)
             if it.kind == "bar":
+                if it.bar_kind in (":|", ":|:"):
+                    measure.repeat_end = True
                 close()
+                if it.bar_kind in ("|:", ":|:"):
+                    measure.repeat_start = True
                 continue
             onset = measure.duration
             if it.kind == "rest":

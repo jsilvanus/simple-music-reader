@@ -45,6 +45,9 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
             clef = ET.SubElement(at, "clef")
             ET.SubElement(clef, "sign").text = "G"
             ET.SubElement(clef, "line").text = "2"
+        if m.repeat_start:
+            bl = ET.SubElement(me, "barline", location="left")
+            ET.SubElement(bl, "repeat", direction="forward")
         run = 0  # events of the open tuplet still to come
         for e in m.events:
             for g in e.graces:  # a grace note has no duration; MusicXML wants it in front of the note it leans on
@@ -95,6 +98,9 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
                     ET.SubElement(nt, "tied", type="stop")
                 if e.tie_start:
                     ET.SubElement(nt, "tied", type="start")
+        if m.repeat_end:
+            bl = ET.SubElement(me, "barline", location="right")
+            ET.SubElement(bl, "repeat", direction="backward")
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'

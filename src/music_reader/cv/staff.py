@@ -95,7 +95,7 @@ def detect_staves(bw: np.ndarray) -> tuple[list[Staff], np.ndarray]:
     if rows.max() <= 0:
         return [], line_mask
     thresh = 0.15 * rows.max()  # staves of very different widths share a page (a full-width rule must not hide a short one)
-    centres, thicks = [], []
+    centres, thicks, strengths = [], [], []
     y = 0
     while y < h:
         if rows[y] >= thresh:
@@ -105,15 +105,28 @@ def detect_staves(bw: np.ndarray) -> tuple[list[Staff], np.ndarray]:
             seg = rows[y0:y]
             centres.append(float((np.arange(y0, y) * seg).sum() / seg.sum()))
             thicks.append(y - y0)
+            strengths.append(float(seg.max()))
         else:
             y += 1
+
+    def _valid_group(idx: int) -> bool:
+        if idx + 4 >= len(centres):
+            return False
+        d = np.diff(centres[idx : idx + 5])
+        if not (d.min() >= 4 and d.max() <= 1.3 * d.min() + 2 and abs(d.max() - d.min()) <= 0.25 * d.mean()):
+            return False
+        s5 = strengths[idx : idx + 5]
+        return min(s5) >= 0.45 * max(s5)
+
     staves: list[Staff] = []
     i = 0
     while i + 4 < len(centres):
-        c = centres[i : i + 5]
-        d = np.diff(c)
-        if d.min() >= 4 and d.max() <= 1.3 * d.min() + 2 and abs(d.max() - d.min()) <= 0.25 * d.mean():
-            sp = float(d.mean())
+        if _valid_group(i):
+            if _valid_group(i + 1) and sum(strengths[i + 1 : i + 6]) > sum(strengths[i : i + 5]):
+                i += 1
+                continue
+            c = centres[i : i + 5]
+            sp = float(np.diff(c).mean())
             mid = int(round(c[2]))
             band = line_mask[max(0, mid - 1) : mid + 2].any(axis=0)
             xs = np.nonzero(band)[0]

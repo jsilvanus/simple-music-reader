@@ -96,6 +96,8 @@ class Measure:
     index: int
     events: list[Event] = field(default_factory=list)
     source: Optional[Source] = None
+    repeat_start: bool = False
+    repeat_end: bool = False
 
     @property
     def duration(self) -> Fraction:
@@ -112,6 +114,18 @@ class Voice:
     def events(self):
         for m in self.measures:
             yield from m.events
+
+    def expanded_events(self):
+        """Yield events in playback order, unrolling repeat sections once."""
+        start = 0
+        for i, m in enumerate(self.measures):
+            if m.repeat_start:
+                start = i
+            yield from m.events
+            if m.repeat_end:
+                for rm in self.measures[start : i + 1]:
+                    yield from rm.events
+                start = i + 1
 
 
 @dataclass(frozen=True)

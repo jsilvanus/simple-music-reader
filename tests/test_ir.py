@@ -49,3 +49,23 @@ def test_key_signature_flats_and_names():
 
 def test_meter():
     assert Meter.parse("6/8").measure_duration == Fraction(3, 4)
+
+
+def test_voice_expanded_events_and_export():
+    from music_reader.export import export
+    from music_reader.ir import Event, KeySignature, Measure, Pitch, Score, Voice
+
+    n = lambda s, o=4: Event("note", Fraction(1, 4), Pitch(s, o))
+    m0 = Measure(0, [n("C")], repeat_start=False, repeat_end=False)
+    m1 = Measure(1, [n("D")], repeat_start=True, repeat_end=True)
+    m2 = Measure(2, [n("E")])
+    v = Voice("1", "melody", [m0, m1, m2])
+    assert [e.pitch.step for e in v.events()] == ["C", "D", "E"]
+    assert [e.pitch.step for e in v.expanded_events()] == ["C", "D", "D", "E"]
+
+    score = Score(voices=[v], key=KeySignature(0), meter=Meter(4, 4))
+    abc = export(score, "abc")
+    assert "|: D :|" in abc
+    xml = export(score, "musicxml")
+    assert '<repeat direction="forward"' in xml
+    assert '<repeat direction="backward"' in xml

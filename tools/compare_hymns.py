@@ -37,13 +37,23 @@ def eval_hymn(hymn_path_str: str) -> dict:
         backend = get_backend("classical")
         doc = Document(score_p)
         res = backend.recognize(doc, RecognitionOptions())
-        s_notes = [e for e in res.score.melody.events() if e.kind == "note"]
-        s_midis = [e.pitch.midi for e in s_notes]
-        s_steps = pitch_steps(s_midis)
-        
-        # Sequence matching
-        cost, i0, i1 = subsequence_dtw(s_steps, a_steps) if len(s_steps) and len(a_steps) else (float("inf"), 0, 0)
-        sim = similarity(s_steps, a_steps) if len(s_steps) and len(a_steps) else 0.0
+        plain_notes = [e for e in res.score.melody.events() if e.kind == "note"]
+        exp_notes = [e for e in res.score.melody.expanded_events() if e.kind == "note"]
+
+        def _eval_seq(notes):
+            midis = [e.pitch.midi for e in notes]
+            steps = pitch_steps(midis)
+            if not len(steps) or not len(a_steps):
+                return 0.0, float("inf"), len(midis)
+            c, _, _ = subsequence_dtw(steps, a_steps)
+            return similarity(steps, a_steps), c, len(midis)
+
+        sim, cost, s_count = _eval_seq(plain_notes)
+        if len(exp_notes) != len(plain_notes):
+            esim, ecost, ecount = _eval_seq(exp_notes)
+            if esim > sim:
+                sim, cost, s_count = esim, ecost, ecount
+        s_midis = [0] * s_count  # count only for summary below
         elapsed = time.perf_counter() - t0
         
         warns = [d.code for d in res.score.diagnostics if d.severity == "warning"]
