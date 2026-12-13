@@ -139,7 +139,7 @@ def classify_digit(mask: np.ndarray, bands: tuple[tuple[int, int], ...] = ()) ->
         if holes > max(_HOLES[d]):
             best -= 0.3  # a ring that is there cannot be a mistake...
         elif holes < min(_HOLES[d]):
-            best -= 0.3 if not bands else 0.12  # ...but a removed staff line may have cut one open
+            best -= 0.3 if not bands else 0.04 * (min(_HOLES[d]) - holes)  # ...but a removed staff line may have cut one open
         ranked.append((d, best))
     ranked.sort(key=lambda t: -t[1])
     return ranked

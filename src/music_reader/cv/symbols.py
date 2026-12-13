@@ -717,7 +717,7 @@ def _time_cluster(tail: list[Comp], idx: int, header_end: float, staff: Staff) -
     lo, hi = staff.top - 0.6 * sp, staff.bottom + 0.6 * sp
 
     def fits(c):
-        return c.y0 >= lo and c.y1 <= hi and c.w <= 2.4 * sp and c.h <= 4.6 * sp
+        return c.y0 >= lo and c.y1 <= hi and c.w <= 3.2 * sp and c.h <= 4.6 * sp
 
     while idx < len(tail) and (tail[idx].cy < lo or tail[idx].cy > hi):
         idx += 1
@@ -771,7 +771,8 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
             else:
                 break
         if len(cluster) == 1 and _is_cut_time(first, sp):
-            return "2/2", 0.8, "cut time 2/2", first.bbox, first.x1, 1
+            if first.w <= 0.6 * sp or first.h <= 3.6 * sp or cvdigits.hole_count(first.mask, max(2.0, 0.004 * first.h * first.h)) <= 2:
+                return "2/2", 0.8, "cut time 2/2", first.bbox, first.x1, 1
     if not cluster:
         return None
     x0, y0 = min(c.x0 for c in cluster), min(c.y0 for c in cluster)
@@ -792,7 +793,7 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
         near = range(max(1, int(mid - 0.3 * sp)), min(canvas.shape[0] - 1, int(mid + 0.3 * sp)) + 1)
         if not near:
             return None
-        mid = int(min(near, key=lambda r: (ink[r], abs(r - mid))))
+        mid = int(min(near, key=lambda r: (ink[r] + 1.5 * abs(r - mid), abs(r - mid))))
     up = tuple((b0, min(b1, mid - 1)) for b0, b1 in bands if b0 < mid)
     down = tuple((max(b0, mid) - mid, b1 - mid) for b0, b1 in bands if b1 >= mid)
     reading = cvdigits.read_time_signature(canvas[:mid], canvas[mid:], up, down)
@@ -1019,7 +1020,7 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
             boxes = [it.bbox for k in range(i, i + 3) for it in columns[k]]
             top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
             gap = (top - d.cy) if d.cy < top else (d.cy - bottom) if d.cy > bottom else None
-            if gap is None or gap < 0.3 * sp or gap > 3.0 * sp:
+            if gap is None or gap < 0.3 * sp or gap > 6.5 * sp:
                 continue
             if best is None or off < best[0]:
                 best = (off, i)
