@@ -826,7 +826,10 @@ def _is_common_time(c: Comp, staff: Staff) -> bool:
     if cvdigits.hole_count(m, min_area=max(2.0, 0.004 * h * h)) > 0:
         return False
     left = max((longest_run(m[:, x]) for x in range(max(1, int(0.3 * w)))), default=0)
-    mid_right_open = not m[int(0.35 * h) : int(0.75 * h), int(0.75 * w) :].any(axis=1).all()
+    mid_right_open = (
+        not m[int(0.35 * h) : int(0.75 * h), int(0.75 * w) :].any(axis=1).all()
+        or not m[int(0.4 * h) : int(0.6 * h), int(0.35 * w) : int(0.7 * w)].any()
+    )
     top_right, bottom_right = m[: int(0.35 * h), int(0.5 * w) :], m[int(0.65 * h) :, int(0.5 * w) :]
     return bool(left >= 0.5 * h and mid_right_open and top_right.any() and bottom_right.any()
                 and not _is_cut_time(c, sp))
