@@ -402,7 +402,8 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 advance = 2
         if kind in ("#", "b"):
             nxt = tail[idx + advance] if idx + advance < len(tail) else None
-            if nxt is not None and not looks_like_time(nxt) and heads_of(nxt) and nxt.x0 - c.x1 <= 1.5 * sp:
+            if (nxt is not None and not looks_like_time(nxt) and heads_of(nxt) and nxt.x0 - c.x1 <= 1.5 * sp
+                    and not _time_cluster(tail, idx + advance, c.x1, staff)):
                 break  # belongs to the first note, not to the key signature
             key_accs.append((kind, c))
             _mark(res, "key", c.bbox, kind)

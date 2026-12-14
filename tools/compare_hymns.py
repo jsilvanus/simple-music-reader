@@ -17,6 +17,18 @@ from music_reader.backends import get_backend, RecognitionOptions
 from music_reader.pdfinput import Document
 
 
+def _fix_octave_glitches(midis: list[int]) -> list[int]:
+    """Repair isolated single-note YIN octave jumps (>= 10 st away from both neighbours)."""
+    out = list(midis)
+    for i in range(1, len(out) - 1):
+        for shift in (12, -12):
+            if abs(out[i] - out[i - 1]) >= 10 and abs(out[i] - out[i + 1]) >= 10:
+                if abs((out[i] + shift) - out[i - 1]) <= 7 and abs((out[i] + shift) - out[i + 1]) <= 7:
+                    out[i] += shift
+                    break
+    return out
+
+
 def eval_hymn(hymn_path_str: str) -> dict:
     hymn_dir = Path(hymn_path_str)
     score_p = hymn_dir / "score.png"
@@ -30,7 +42,7 @@ def eval_hymn(hymn_path_str: str) -> dict:
         y = decode(audio_files[0])
         a_track = yin(y)
         a_notes = to_notes(a_track)
-        a_midis = [round(n.midi) for n in a_notes]
+        a_midis = _fix_octave_glitches([round(n.midi) for n in a_notes])
         a_steps = pitch_steps(a_midis)
         
         # Score notation via simple-music-reader
