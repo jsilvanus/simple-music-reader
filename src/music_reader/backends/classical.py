@@ -28,6 +28,7 @@ class ClassicalBackend:
         key_candidates: list[tuple[int, int, int]] = []  # (fifths, page, system)
         ambiguous_systems = 0
         by_clef = 0
+        scored_systems = 0
         chosen: list[int] = []
         time_sig_seen = False
         detected_meters: list[str] = []
@@ -36,16 +37,17 @@ class ClassicalBackend:
             if not 1 <= pno <= len(doc):
                 score.diagnostics.append(Diagnostic("BAD_PAGE", "error", f"page {pno} does not exist ({len(doc)} pages)"))
                 continue
-            info, dbg, systems = self._page(doc, pno, options, score)
+            info, dbg, systems, lyric_densities = self._page(doc, pno, options, score)
             score.pages.append(info)
             result.pages.append(dbg)
             for si, group in enumerate(systems):
                 k = (options.staff or 1) - 1
                 if options.staff is None and len(group) > 1:
-                    treble = [i for i, r in enumerate(group) if r.clef == "treble"]
-                    if len(treble) == 1:  # a bass clef next to a treble clef: the melody is on the treble staff
-                        k = treble[0]
+                    k, kind = _select_melody_staff(group, lyric_densities[si])
+                    if kind == "by_clef":
                         by_clef += 1
+                    elif kind == "scored":
+                        scored_systems += 1
                     else:
                         ambiguous_systems += 1
                 if k >= len(group):
@@ -74,6 +76,11 @@ class ClassicalBackend:
             strategy, description = "explicit", f"staff {options.staff} of each system"
         elif ambiguous_systems:
             strategy, description = "assumed-first-staff", "staff 1 of each system (assumed; several staves present)"
+        elif scored_systems:
+            strategy, description = (
+                "scored",
+                f"highest-scoring staff of each system (staff {staff_no} across {scored_systems} system(s); clef, lyrics, range, stems)",
+            )
         elif by_clef:
             strategy, description = "treble-clef", f"the treble-clef staff of each system (staff {staff_no} of {by_clef} two-staff system(s))"
         else:
@@ -157,7 +164,7 @@ class ClassicalBackend:
         dbg = PageDebug(pno, gray, staves, skew_degrees=skew, dpi=dpi)
         if not staves:
             score.diagnostics.append(Diagnostic("NO_STAVES", "warning", "no five-line staves found on this page", Source(pno)))
-            return info, dbg, []
+            return info, dbg, [], []
         sp_med = float(np.median([s.spacing for s in staves]))
         if sp_med < 8:
             score.diagnostics.append(Diagnostic("LOW_RESOLUTION", "warning",
@@ -177,16 +184,18 @@ class ClassicalBackend:
         holes = cvsym.find_holes(cv2.bitwise_and(bw, cv2.bitwise_not(beams)), sp_med, half_out=half_holes)
         holes.extend(half_holes)
         systems = []
+        lyric_densities: list[list[float]] = []
         for si, group in enumerate(groups):
             results = []
             for s in group:
                 r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
                 results.append(r)
             systems.append(results)
+            lyric_densities.append(_lyric_ink_densities(bw, groups, si))
             info.systems.append(SystemInfo(si, [StaffInfo(s.index, s.lines, s.x0, s.x1, s.spacing, r.clef, r.clef_confirmed)
                                                for s, r in zip(group, results)]))
         dbg.system_boxes = _system_boxes(groups, gray.shape, bw)
-        return info, dbg, systems
+        return info, dbg, systems, lyric_densities
 
 
 # Vertical limits of a system crop, in staff spacings beyond the outer staff lines: room for ledger-line notes and
@@ -305,3 +314,60 @@ def _system_boxes(groups, shape, bw=None) -> list[tuple[int, int, int, int]]:
                             max(0, next_top - int(8 * nsp)), nsp)
         y0s[i + 1] = max(cut, next_ink - int(CROP_PAD * nsp))
     return [(xs[i][0], int(max(0, y0s[i])), xs[i][1], int(min(h, y1s[i]))) for i in range(n)]
+
+
+AMBIGUITY_MARGIN = 0.5
+
+
+def _lyric_ink_densities(bw: np.ndarray, groups: list, si: int) -> list[float]:
+    """Fraction of horizontal columns with ink in the lyric band below each staff of system ``si``."""
+    group = groups[si]
+    h, w = bw.shape
+    densities: list[float] = []
+    for i, s in enumerate(group):
+        sp = s.spacing
+        x0 = int(max(0, s.x0 + 2 * sp))
+        x1 = int(min(w, s.x1))
+        y0 = int(s.bottom + 2.4 * sp)
+        y1 = int(s.bottom + 5.5 * sp)
+        if i + 1 < len(group):
+            y1 = min(y1, int(group[i + 1].top - 1.5 * sp))
+        elif si + 1 < len(groups):
+            y1 = min(y1, int(groups[si + 1][0].top - 1.5 * sp))
+        y1 = min(y1, h)
+        if y1 > y0 and x1 > x0:
+            densities.append(float((bw[y0:y1, x0:x1] > 0).any(axis=0).mean()))
+        else:
+            densities.append(0.0)
+    return densities
+
+
+def _score_staff(res: cvsym.StaffResult, lyric_density: float) -> float:
+    """Score a candidate staff for likelihood of carrying the melody."""
+    score = 3.0 if res.clef == "treble" else 0.0
+    score += 3.5 * min(1.0, max(0.0, lyric_density - 0.02) / 0.15)
+    base = cvsym.BASE_BASS if res.clef == "bass" else cvsym.BASE_TREBLE
+    pitches = [base + it.pos for it in res.items if it.kind == "note" and it.pos is not None]
+    if pitches:
+        med = float(np.median(pitches))
+        in_vocal = sum(28 <= d <= 39 for d in pitches) / len(pitches)  # C4..G5
+        score += 1.2 * in_vocal + 1.0 * max(0.0, min(1.0, (med - 21.0) / 15.0))
+    stems = [it.stem for it in res.items if it.kind == "note" and it.stem in ("up", "down")]
+    if stems:
+        up_frac = sum(s == "up" for s in stems) / len(stems)
+        score += 0.6 * min(1.0, up_frac * 2.0)
+    return score
+
+
+def _select_melody_staff(group: list[cvsym.StaffResult], lyric_densities: list[float]) -> tuple[int, str]:
+    """Choose the melody staff index in a multi-staff system and return (index, strategy_kind)."""
+    treble = [i for i, r in enumerate(group) if r.clef == "treble"]
+    if len(treble) == 1:  # a bass clef next to a treble clef: the melody is on the treble staff
+        return treble[0], "by_clef"
+    ranked = sorted(
+        ((_score_staff(r, ld), -i, i) for i, (r, ld) in enumerate(zip(group, lyric_densities))),
+        reverse=True,
+    )
+    if ranked[0][0] - ranked[1][0] < AMBIGUITY_MARGIN:
+        return 0, "ambiguous"
+    return ranked[0][2], "scored"

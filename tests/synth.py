@@ -49,6 +49,7 @@ class StaffSpec:
     max_slope: float = 0.0  # steepest beam (rise per unit of width); 0 draws flat beams, as before
     time_font: str = "Helvetica-Bold"  # font of the time-signature digits
     final: bool = False  # final double barline after the last measure
+    lyrics: Optional[bool] = None  # None = default (first staff when render_pdf(..., lyrics=True))
 
 
 @dataclass
@@ -460,7 +461,7 @@ def render_pdf(path, pages: list[list[SystemSpec]], sp: float = 5.0, title: str 
                 items, bars = lay.layout(x + 0.6 * sp, W - 50.0)
                 lay.draw_events(items, bars)
                 lay.barlines(bars, lay.spec.final)
-                if lyrics and lay is layouts[0]:
+                if lay.spec.lyrics is True or (lay.spec.lyrics is None and lyrics and lay is layouts[0]):
                     c.setFont("Helvetica", 2.6 * sp)
                     for it in items[:: 2]:
                         c.drawString(it["x"] - sp, H - (lay.bottom + 4.3 * sp), "ooo")

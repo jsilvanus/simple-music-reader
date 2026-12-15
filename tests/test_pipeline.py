@@ -68,8 +68,19 @@ def two_staves(pdfdir):
     return path
 
 
-def test_ambiguous_melody_staff_is_reported_not_hidden(two_staves):
+def test_two_treble_staves_picks_melody_by_score(two_staves):
     res = read(two_staves, meter="4/4")
+    codes = [d.code for d in res.score.diagnostics]
+    assert "AMBIGUOUS_MELODY_STAFF" not in codes
+    assert not res.score.selection["ambiguous"] and res.score.selection["strategy"] == "scored"
+    assert events(res.score) == spec("E4q G4q B4q D5q C5w")
+
+
+def test_ambiguous_melody_staff_is_reported_not_hidden(tmp_path):
+    path = tmp_path / "tied.pdf"
+    mel = "E4q G4q B4q D5q | C5w"
+    render_pdf(path, [[SystemSpec([StaffSpec(parse_measures(mel)), StaffSpec(parse_measures(mel))])]], lyrics=False)
+    res = read(path, meter="4/4")
     codes = [d.code for d in res.score.diagnostics]
     assert "AMBIGUOUS_MELODY_STAFF" in codes
     assert res.score.selection["ambiguous"] and res.score.selection["strategy"] == "assumed-first-staff"

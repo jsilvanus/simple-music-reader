@@ -20,7 +20,7 @@ from ..cv.symbols import Item, StaffResult
 from ..ir import Diagnostic, PageInfo, Score, Source, StaffInfo, SystemInfo
 from ..pdfinput import Document
 from .base import PageDebug, RecognitionOptions
-from .classical import TARGET_SPACING, ClassicalBackend, _system_boxes
+from .classical import TARGET_SPACING, ClassicalBackend, _lyric_ink_densities, _system_boxes
 from .smufl import GlyphInfo, lookup_glyph
 
 try:
@@ -130,7 +130,7 @@ class VectorBackend(ClassicalBackend):
             info = PageInfo(pno, analysis.kind, gray.shape[1], gray.shape[0], dpi, music_fonts=analysis.music_fonts)
             dbg = PageDebug(pno, gray, [], dpi=dpi)
             score.diagnostics.append(Diagnostic("NO_STAVES", "warning", "no five-line staves found on this page", Source(pno)))
-            return info, dbg, []
+            return info, dbg, [], []
 
         sp_pt = float(np.median([s.spacing for s in staves_pt]))
         if options.dpi:
@@ -196,7 +196,8 @@ class VectorBackend(ClassicalBackend):
             ))
 
         dbg.system_boxes = _system_boxes(groups_px, gray.shape, bw)
-        return info, dbg, systems
+        lyric_densities = [_lyric_ink_densities(bw, groups_px, si) for si in range(len(groups_px))]
+        return info, dbg, systems, lyric_densities
 
 
 # ---------------------------------------------------------------------------
