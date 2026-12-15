@@ -248,6 +248,24 @@ LEGACY_ASCII_FONTS: dict[str, dict[str, str]] = {
         "‰": "rest8th",
         "≈": "rest16th",
     },
+    "capella": {
+        "A": "gClef",
+        "E": "fClef",
+        "Q": "accidentalFlat",
+        "R": "accidentalNatural",
+        "S": "accidentalSharp",
+        "J": "restHalf",
+        "K": "restQuarter",
+        "L": "rest8th",
+        ".": "augmentationDot",
+        ":": "timeSigCommon",
+        ";": "timeSigCutCommon",
+        "\xe3": "noteheadWhole",
+        "\xe4": "noteheadHalf",
+        "\xe5": "noteheadBlack",
+        "\xe6": "flag8thUp",
+        "\xea": "flag8thDown",
+    },
 }
 # Sonata & Petrucci share the Adobe Sonata legacy layout with Maestro
 LEGACY_ASCII_FONTS["sonata"] = LEGACY_ASCII_FONTS["maestro"]
@@ -283,6 +301,12 @@ def lookup_glyph(char: str, font_name: str = "") -> Optional[GlyphInfo]:
     for family, table in LEGACY_ASCII_FONTS.items():
         if family in low_font:
             smufl_name = table.get(char)
+            if smufl_name is None and 0xF000 <= cp <= 0xF0FF:
+                smufl_name = table.get(chr(cp - 0xF000))
             if smufl_name is not None:
                 return SMUFL_GLYPHS.get(smufl_name)
+    if 0xF000 <= cp <= 0xF0FF and ("symbol" in low_font):
+        smufl_name = LEGACY_ASCII_FONTS["capella"].get(chr(cp - 0xF000))
+        if smufl_name is not None:
+            return SMUFL_GLYPHS.get(smufl_name)
     return None

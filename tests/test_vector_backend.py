@@ -43,6 +43,10 @@ def test_emmentaler_and_legacy_font_mapping():
     assert lookup_glyph_name("noteheads.s1").hollow is True
     assert lookup_glyph_name("rests.3").duration == F(1, 8)
     assert lookup_glyph("&", "OpusStd").smufl == "gClef"
+    assert lookup_glyph("A", "capella").smufl == "gClef"
+    assert lookup_glyph("\uf0e5", "capella").smufl == "noteheadBlack"
+    assert lookup_glyph("\uf0e4", "OpenSymbol").smufl == "noteheadHalf"
+    assert lookup_glyph("\uf051", "OpenSymbol").value == "b"
     assert lookup_glyph("?", "Maestro").smufl == "fClef"
     assert lookup_glyph("q", "Opus").duration == F(1, 4)
     assert lookup_glyph("A", "Helvetica") is None
