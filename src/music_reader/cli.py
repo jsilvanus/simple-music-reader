@@ -44,6 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title", help="title for the output")
     p.add_argument("--pages", help="pages to read, e.g. 1-3 or 1,3")
     p.add_argument("--dpi", type=float, help="render resolution (default: chosen from the staff size)")
+    p.add_argument("--lyrics", help="path to a text file with lyrics to align to the melody")
+    p.add_argument("--verse", type=int, default=1, help="1-based verse number to align from --lyrics (default: 1)")
     p.add_argument("--backend", default="classical", choices=sorted(BACKENDS))
     p.add_argument("--strict", action="store_true", help="exit with status 2 if any error-level diagnostic remains")
     p.add_argument("--version", action="version", version=f"music-reader {__version__}")
@@ -58,8 +60,10 @@ def main(argv: list[str] | None = None) -> int:
         fmt = next((n for n, e in EXTENSIONS.items() if e == ext), None)
     fmt = fmt or "abc"
     doc = Document(args.input)
+    lyrics_text = Path(args.lyrics).read_text(encoding="utf-8") if args.lyrics else None
     opts = RecognitionOptions(staff=args.staff, meter=args.meter, key=args.key, title=args.title or Path(args.input).stem,
-                              dpi=args.dpi, pages=_pages(args.pages), voice=args.voice)
+                              dpi=args.dpi, pages=_pages(args.pages), voice=args.voice,
+                              lyrics_text=lyrics_text, lyrics_verse=args.verse)
     result = get_backend(args.backend).recognize(doc, opts)
     text = export(result.score, fmt, title=opts.title)
     if args.output:

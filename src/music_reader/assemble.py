@@ -88,7 +88,8 @@ def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature,
                 state[(step, octave)] = alter
                 ev = Event("note", it.duration, Pitch(step, octave, alter), onset, measure.index,
                            accidental=it.accidental, dots=it.dots, tie_start=it.tie_start,
-                           confidence=it.conf, source=src, tuplet=it.tuplet, fermata=it.fermata)
+                           confidence=it.conf, source=src, tuplet=it.tuplet, fermata=it.fermata,
+                           lyrics=list(it.lyrics))
                 for g in it.graces:  # sounding pitch under the key and the bar so far; a grace note changes neither
                     gd = base + g.pos
                     gstep = "CDEFGAB"[gd % 7]

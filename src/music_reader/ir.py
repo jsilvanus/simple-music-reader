@@ -82,6 +82,7 @@ class Event:
     tuplet: Optional[tuple[int, int]] = None  # (actual, normal), e.g. (3, 2) for a triplet; ``duration`` is the sounding length
     graces: list[Pitch] = field(default_factory=list)  # grace notes before this note: they take no time
     fermata: bool = False
+    lyrics: list[str] = field(default_factory=list)  # per-verse syllables ("Jee-", "sus", "_", "*")
 
     def __post_init__(self):
         if self.kind not in ("note", "rest"):

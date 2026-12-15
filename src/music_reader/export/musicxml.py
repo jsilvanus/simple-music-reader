@@ -31,6 +31,7 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
     voice = score.melody
     meter = score.meter
     measures = voice.measures if voice else []
+    in_word: dict[int, bool] = {}
     for idx, m in enumerate(measures):
         prev_volta = measures[idx - 1].volta if idx > 0 else None
         next_volta = measures[idx + 1].volta if idx + 1 < len(measures) else None
@@ -113,6 +114,26 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
                     ET.SubElement(nt, "tied", type="start")
                 if e.fermata:
                     ET.SubElement(nt, "fermata")
+            if e.kind == "note":
+                for v_idx, raw_syl in enumerate(e.lyrics, start=1):
+                    if not raw_syl or raw_syl == "*":
+                        continue
+                    if raw_syl == "_":
+                        ly_el = ET.SubElement(n, "lyric", number=str(v_idx))
+                        ET.SubElement(ly_el, "extend")
+                        continue
+                    has_trailing_hyphen = raw_syl.endswith("-") and len(raw_syl) > 1
+                    clean = raw_syl.strip("-")
+                    if not clean:
+                        continue
+                    if in_word.get(v_idx, False):
+                        syllabic = "middle" if has_trailing_hyphen else "end"
+                    else:
+                        syllabic = "begin" if has_trailing_hyphen else "single"
+                    in_word[v_idx] = has_trailing_hyphen
+                    ly_el = ET.SubElement(n, "lyric", number=str(v_idx))
+                    ET.SubElement(ly_el, "syllabic").text = syllabic
+                    ET.SubElement(ly_el, "text").text = clean
         for label, attr in ((m.fine, ("Fine", {"fine": "yes"})),
                             (m.da_capo, ("D.C.", {"dacapo": "yes"})),
                             (m.dal_segno, ("D.S.", {"dalsegno": "segno"}))):

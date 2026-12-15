@@ -24,6 +24,8 @@ class RecognitionOptions:
     dpi: Optional[float] = None
     pages: Optional[list[int]] = None  # 1-based page numbers; default all
     voice: str = "top"  # which note of a chord (two voices on one staff) is the melody: "top" (soprano) or "bottom" (alto)
+    lyrics_text: Optional[str] = None  # optional known lyrics text for forced alignment (e.g. Virsikirja lyrics.txt)
+    lyrics_verse: int = 1  # 1-based verse/stanza to align when lyrics_text has multiple stanzas
 
 
 @dataclass

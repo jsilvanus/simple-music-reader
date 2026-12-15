@@ -18,6 +18,7 @@ from ..cv import staff as cvstaff
 from ..cv.staff import Staff
 from ..cv.symbols import Item, StaffResult
 from ..ir import Diagnostic, PageInfo, Score, Source, StaffInfo, SystemInfo
+from ..lyrics import align_tokens_to_notes, group_spans_to_lyric_lines
 from ..pdfinput import Document
 from .base import PageDebug, RecognitionOptions
 from .classical import TARGET_SPACING, ClassicalBackend, _lyric_ink_densities, _system_boxes
@@ -177,15 +178,18 @@ class VectorBackend(ClassicalBackend):
         dbg = PageDebug(pno, gray, staves_px, dpi=dpi)
 
         systems: list[list[StaffResult]] = []
+        staves_sorted = sorted(staves_pt, key=lambda s: s.top)
         for si, group in enumerate(groups_pt):
             results: list[StaffResult] = []
             for s_pt in group:
                 s_px = px_by_uid[s_pt.uid]
+                next_top = next((o.top for o in staves_sorted if o.top > s_pt.bottom), None)
                 r = _analyze_vector_staff(
                     s_pt, s_px,
                     draws_by_staff[s_pt.uid],
                     spans_by_staff[s_pt.uid],
                     pno, si, scale, options.voice,
+                    next_staff_top_pt=next_top,
                 )
                 results.append(r)
             systems.append(results)
@@ -367,7 +371,22 @@ def _assign_vector_objects(
         if best.top - 5.0 * sp <= d.cy <= best.bottom + 5.0 * sp and best.x0 - 2.0 * sp <= d.cx <= best.x1 + 2.0 * sp:
             d_out[best.uid].append(d)
 
+    staves_sorted = sorted(staves, key=lambda s: s.top)
     for spn in spans:
+        placed = False
+        if spn.glyph is None:
+            for idx, s in enumerate(staves_sorted):
+                sp = s.spacing
+                next_top = staves_sorted[idx + 1].top if idx + 1 < len(staves_sorted) else None
+                y_max = s.bottom + 8.5 * sp
+                if next_top is not None:
+                    y_max = min(y_max, next_top - 1.2 * sp)
+                if s.bottom + 1.2 * sp <= spn.cy <= y_max and s.x0 - 2.0 * sp <= spn.cx <= s.x1 + 2.0 * sp:
+                    s_out[s.uid].append(spn)
+                    placed = True
+                    break
+        if placed:
+            continue
         best = min(staves, key=lambda s: abs(spn.cy - (s.top + s.bottom) / 2.0))
         sp = best.spacing
         if best.top - 5.0 * sp <= spn.cy <= best.bottom + 5.0 * sp and best.x0 - 2.0 * sp <= spn.cx <= best.x1 + 2.0 * sp:
@@ -524,6 +543,7 @@ def _analyze_vector_staff(
     system: int,
     scale: float,
     voice: str,
+    next_staff_top_pt: Optional[float] = None,
 ) -> StaffResult:
     sp = staff_pt.spacing
     res = StaffResult(staff_px)
@@ -980,6 +1000,29 @@ def _analyze_vector_staff(
             bar_kind="|",
         ))
         mark("bar", bx, "|")
+
+    # Lyrics: extract text spans in the lyric band below this staff and align to noteheads
+    if note_items:
+        unused_spans = [s for i, s in enumerate(spans) if i not in used_span_ids]
+        lyric_lines = group_spans_to_lyric_lines(
+            unused_spans,
+            staff_pt.bottom,
+            sp,
+            x_min=header_end,
+            x_max=staff_pt.x1 + 2.0 * sp,
+            next_staff_top=next_staff_top_pt,
+        )
+        note_xs_pt = [it.x / scale for it in note_items]
+        for line_tokens in lyric_lines:
+            aligned = align_tokens_to_notes(note_xs_pt, line_tokens, max_dist=4.0 * sp)
+            if any(aligned):
+                for idx, (it, syl) in enumerate(zip(note_items, aligned)):
+                    if not syl and idx > 0 and note_items[idx - 1].tie_start:
+                        it.lyrics.append("_")
+                    else:
+                        it.lyrics.append(syl or "*")
+                for tok in line_tokens:
+                    mark("lyric", (tok.x0, tok.y0, tok.x1, tok.y1), tok.text)
 
     items.sort(key=lambda it: it.x)
     res.items = items

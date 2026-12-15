@@ -55,12 +55,13 @@ def export_abc(score: Score, title: str | None = None) -> str:
         return "\n".join(out) + "\n"
 
     key = score.key
-    bars: list[tuple[bool, int | None, str, bool]] = []
+    bars: list[tuple[bool, int | None, str, bool, list[tuple[list[str], bool]]]] = []
     prev_volta: int | None = None
     for m in voice.measures:
         # accidental state is per bar: (step, octave) -> alter in force
         state: dict[tuple[str, int], int] = {}
         toks: list[str] = []
+        note_lyrics: list[tuple[list[str], bool]] = []
         run = 0  # events of the tuplet that is open
         if m.segno:
             toks.append("!segno!")
@@ -71,6 +72,8 @@ def export_abc(score: Score, title: str | None = None) -> str:
             if run:
                 run -= 1
             toks.append(_event_token(e, key, state, unit))
+            if e.kind == "note":
+                note_lyrics.append((e.lyrics, e.tie_stop))
         if m.fine:
             toks.append("!fine!")
         if m.da_capo:
@@ -79,12 +82,13 @@ def export_abc(score: Score, title: str | None = None) -> str:
             toks.append("!D.S.!")
         volta_start = m.volta if (m.volta is not None and m.volta != prev_volta) else None
         prev_volta = m.volta
-        bars.append((m.repeat_start, volta_start, " ".join(toks), m.repeat_end))
+        bars.append((m.repeat_start, volta_start, " ".join(toks), m.repeat_end, note_lyrics))
     body: list[str] = []
     for i in range(0, len(bars), 4):
         chunk_bars = bars[i : i + 4]
         parts = []
-        for j, (rep_s, volta_start, txt, rep_e) in enumerate(chunk_bars):
+        chunk_lyrics: list[tuple[list[str], bool]] = []
+        for j, (rep_s, volta_start, txt, rep_e, n_ly) in enumerate(chunk_bars):
             is_last = i + j == len(bars) - 1
             end_bar = ":|" if rep_e else ("|]" if is_last else "|")
             prefix = ""
@@ -93,7 +97,24 @@ def export_abc(score: Score, title: str | None = None) -> str:
             if volta_start is not None:
                 prefix += f"[{volta_start} "
             parts.append(f"{prefix}{txt} {end_bar}")
+            chunk_lyrics.extend(n_ly)
         body.append(" ".join(parts))
+        max_v = max((len(ly) for ly, _ in chunk_lyrics), default=0)
+        for v_idx in range(max_v):
+            w_toks: list[str] = []
+            has_any = False
+            for ly, tie_stop in chunk_lyrics:
+                if v_idx < len(ly) and ly[v_idx]:
+                    tok = ly[v_idx].replace(" ", "~")
+                    w_toks.append(tok)
+                    if tok not in ("*", "_"):
+                        has_any = True
+                elif tie_stop:
+                    w_toks.append("_")
+                else:
+                    w_toks.append("*")
+            if has_any:
+                body.append("w: " + " ".join(w_toks))
     out.extend(body)
     return "\n".join(out) + "\n"
 

@@ -11,6 +11,7 @@ from ..assemble import build_voice, infer_meter
 from ..cv import staff as cvstaff
 from ..cv import symbols as cvsym
 from ..ir import (Diagnostic, KeySignature, Meter, PageInfo, Score, Source, StaffInfo, SystemInfo)
+from ..lyrics import apply_lyrics_to_score
 from ..pdfinput import Document
 from ..validate import validate
 from .base import PageDebug, RecognitionOptions, RecognitionResult
@@ -104,6 +105,11 @@ class ClassicalBackend:
             score.key = KeySignature(first, inferred=True)
             score.diagnostics.append(Diagnostic("KEY_MODE", "info", "major/minor cannot be told from the key signature; written as major"))
         score.voices = [build_voice(selected, score.key, score.diagnostics)]
+        if options.lyrics_text and score.melody is not None:
+            has_vec_lyrics = any(e.lyrics for e in score.melody.events() if e.kind == "note")
+            if not has_vec_lyrics:
+                priors = _note_lyric_ink_priors(score, result.pages)
+                apply_lyrics_to_score(score, options.lyrics_text, verse=options.lyrics_verse, note_ink_priors=priors)
         # meter
         if options.meter:
             score.meter = Meter.parse(options.meter)
@@ -317,6 +323,35 @@ def _system_boxes(groups, shape, bw=None) -> list[tuple[int, int, int, int]]:
 
 
 AMBIGUITY_MARGIN = 0.5
+
+
+def _note_lyric_ink_priors(score: Score, pages: list[PageDebug]) -> list[bool]:
+    """Check whether dark ink exists in the lyric band directly below each melody note."""
+    voice = score.melody
+    if voice is None:
+        return []
+    page_by_no = {p.page: p for p in pages}
+    priors: list[bool] = []
+    for ev in voice.events():
+        if ev.kind != "note":
+            continue
+        has_ink = True
+        src = ev.source
+        if src and src.bbox and src.page in page_by_no and src.staff is not None:
+            dbg = page_by_no[src.page]
+            staff = next((s for s in dbg.staves if s.system == src.system and s.index == src.staff), None)
+            if staff is not None:
+                sp = staff.spacing
+                img = dbg.image
+                h, w = img.shape
+                x0 = max(0, int(src.bbox[0] - 0.8 * sp))
+                x1 = min(w, int(src.bbox[2] + 0.8 * sp))
+                y0 = max(0, int(staff.bottom + 1.5 * sp))
+                y1 = min(h, int(staff.bottom + 5.5 * sp))
+                if y1 > y0 and x1 > x0:
+                    has_ink = bool((img[y0:y1, x0:x1] < 180).any())
+        priors.append(has_ink)
+    return priors
 
 
 def _lyric_ink_densities(bw: np.ndarray, groups: list, si: int) -> list[float]:

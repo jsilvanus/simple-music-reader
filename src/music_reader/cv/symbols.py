@@ -317,6 +317,7 @@ class Item:
     dal_segno: bool = False
     segno: bool = False
     fine: bool = False
+    lyrics: list[str] = field(default_factory=list)
 
 
 @dataclass
