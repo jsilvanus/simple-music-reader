@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from ..assemble import build_voice, infer_meter
+from ..cv import camera as cvcamera
 from ..cv import staff as cvstaff
 from ..cv import symbols as cvsym
 from ..ir import (Diagnostic, KeySignature, Meter, PageInfo, Score, Source, StaffInfo, SystemInfo)
@@ -150,20 +151,38 @@ class ClassicalBackend:
         analysis = doc.analyze(pno - 1)
         dpi = options.dpi or 150.0
         gray, dpi = doc.render(pno - 1, dpi)
-        bw0 = cvstaff.binarize(gray)
-        skew = cvstaff.estimate_skew(bw0)
-        if abs(skew) >= 0.15:
-            gray = cvstaff.rotate(gray, skew, border=255)
-        bw = cvstaff.binarize(gray)
-        staves, line_mask = cvstaff.detect_staves(bw)
+        used_camera = options.camera
+        if used_camera:
+            gray, bw, skew = cvcamera.preprocess_camera(gray)
+            staves, line_mask = cvstaff.detect_staves(bw)
+        else:
+            bw0 = cvstaff.binarize(gray)
+            skew = cvstaff.estimate_skew(bw0)
+            if abs(skew) >= 0.15:
+                gray = cvstaff.rotate(gray, skew, border=255)
+            bw = cvstaff.binarize(gray)
+            staves, line_mask = cvstaff.detect_staves(bw)
+            if (analysis.kind == "image" and (not staves or abs(skew) >= 2.8)) or (
+                not staves and abs(skew) >= 2.8
+            ):
+                raw_gray, _ = doc.render(pno - 1, dpi)
+                cam_gray, cam_bw, cam_skew = cvcamera.preprocess_camera(raw_gray)
+                cam_staves, cam_mask = cvstaff.detect_staves(cam_bw)
+                if cam_staves:
+                    gray, bw, skew = cam_gray, cam_bw, cam_skew
+                    staves, line_mask = cam_staves, cam_mask
+                    used_camera = True
         if staves and analysis.kind != "image" and not options.dpi:
             sp = float(np.median([s.spacing for s in staves]))
             if sp < 0.7 * TARGET_SPACING or sp > 1.6 * TARGET_SPACING:
                 dpi = float(min(600.0, max(72.0, dpi * TARGET_SPACING / sp)))
                 gray, dpi = doc.render(pno - 1, dpi)
-                if abs(skew) >= 0.15:
-                    gray = cvstaff.rotate(gray, skew, border=255)
-                bw = cvstaff.binarize(gray)
+                if used_camera:
+                    gray, bw, skew = cvcamera.preprocess_camera(gray)
+                else:
+                    if abs(skew) >= 0.15:
+                        gray = cvstaff.rotate(gray, skew, border=255)
+                    bw = cvstaff.binarize(gray)
                 staves, line_mask = cvstaff.detect_staves(bw)
         info = PageInfo(pno, analysis.kind, gray.shape[1], gray.shape[0], dpi, music_fonts=analysis.music_fonts,
                         skew_degrees=skew)

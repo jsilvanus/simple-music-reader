@@ -26,6 +26,7 @@ class RecognitionOptions:
     voice: str = "top"  # which note of a chord (two voices on one staff) is the melody: "top" (soprano) or "bottom" (alto)
     lyrics_text: Optional[str] = None  # optional known lyrics text for forced alignment (e.g. Virsikirja lyrics.txt)
     lyrics_verse: int = 1  # 1-based verse/stanza to align when lyrics_text has multiple stanzas
+    camera: bool = False  # enable camera-photo preprocessing (illumination norm, wide tilt/keystone, curve bow)
 
 
 @dataclass
