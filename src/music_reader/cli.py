@@ -29,7 +29,9 @@ def _pages(text: str | None):
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="music-reader", description="Extract a melody from a sheet-music PDF.")
-    p.add_argument("input", help="PDF (or PNG/JPG) file")
+    p.add_argument("input", nargs="?", help="PDF (or PNG/JPG) file")
+    p.add_argument("--ui", action="store_true", help="launch the local PDF-drop and correction web UI")
+    p.add_argument("--port", type=int, default=8765, help="port for --ui (default: 8765)")
     p.add_argument("-o", "--output", help="output file (default: standard output)")
     p.add_argument("-f", "--format", default=None, choices=sorted(EXPORTERS), help="output format (default: abc, or from --output extension)")
     p.add_argument("--debug", metavar="DIR", help="write annotated page images, debug.pdf and diagnostics.txt to DIR")
@@ -54,6 +56,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.ui:
+        from .ui import serve_ui
+        serve_ui(port=args.port)
+        return 0
+    if not args.input:
+        sys.stderr.write("error: input file is required unless --ui is given\n")
+        return 2
     fmt = args.format
     if fmt is None and args.output:
         ext = Path(args.output).suffix.lstrip(".").lower()
