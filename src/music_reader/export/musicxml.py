@@ -30,7 +30,12 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
     part = ET.SubElement(root, "part", id="P1")
     voice = score.melody
     meter = score.meter
-    for m in (voice.measures if voice else []):
+    measures = voice.measures if voice else []
+    for idx, m in enumerate(measures):
+        prev_volta = measures[idx - 1].volta if idx > 0 else None
+        next_volta = measures[idx + 1].volta if idx + 1 < len(measures) else None
+        volta_start = m.volta is not None and m.volta != prev_volta
+        volta_stop = m.volta is not None and m.volta != next_volta
         me = ET.SubElement(part, "measure", number=str(m.index + 1))
         if m.index == 0:
             at = ET.SubElement(me, "attributes")
@@ -45,9 +50,17 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
             clef = ET.SubElement(at, "clef")
             ET.SubElement(clef, "sign").text = "G"
             ET.SubElement(clef, "line").text = "2"
-        if m.repeat_start:
+        if m.repeat_start or volta_start:
             bl = ET.SubElement(me, "barline", location="left")
-            ET.SubElement(bl, "repeat", direction="forward")
+            if volta_start:
+                ET.SubElement(bl, "ending", number=str(m.volta), type="start")
+            if m.repeat_start:
+                ET.SubElement(bl, "repeat", direction="forward")
+        if m.segno:
+            dr = ET.SubElement(me, "direction", placement="above")
+            dt = ET.SubElement(dr, "direction-type")
+            ET.SubElement(dt, "segno")
+            ET.SubElement(dr, "sound", segno="segno")
         run = 0  # events of the open tuplet still to come
         for e in m.events:
             for g in e.graces:  # a grace note has no duration; MusicXML wants it in front of the note it leans on
@@ -90,7 +103,7 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
                 run -= 1
                 if run == 0 and tuplet_type is None:
                     tuplet_type = "stop"
-            if e.tie_start or e.tie_stop or tuplet_type:
+            if e.tie_start or e.tie_stop or tuplet_type or e.fermata:
                 nt = ET.SubElement(n, "notations")
                 if tuplet_type:
                     ET.SubElement(nt, "tuplet", type=tuplet_type)
@@ -98,9 +111,22 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
                     ET.SubElement(nt, "tied", type="stop")
                 if e.tie_start:
                     ET.SubElement(nt, "tied", type="start")
-        if m.repeat_end:
+                if e.fermata:
+                    ET.SubElement(nt, "fermata")
+        for label, attr in ((m.fine, ("Fine", {"fine": "yes"})),
+                            (m.da_capo, ("D.C.", {"dacapo": "yes"})),
+                            (m.dal_segno, ("D.S.", {"dalsegno": "segno"}))):
+            if label:
+                dr = ET.SubElement(me, "direction", placement="above")
+                dt = ET.SubElement(dr, "direction-type")
+                ET.SubElement(dt, "words").text = attr[0]
+                ET.SubElement(dr, "sound", **attr[1])
+        if m.repeat_end or volta_stop:
             bl = ET.SubElement(me, "barline", location="right")
-            ET.SubElement(bl, "repeat", direction="backward")
+            if volta_stop:
+                ET.SubElement(bl, "ending", number=str(m.volta), type="stop")
+            if m.repeat_end:
+                ET.SubElement(bl, "repeat", direction="backward")
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'

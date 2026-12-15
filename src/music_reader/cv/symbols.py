@@ -311,6 +311,12 @@ class Item:
     graces: list = field(default_factory=list)  # grace-note Items leaning on this note
     tuplet: Optional[tuple] = None  # (actual, normal)
     bar_kind: str = "|"  # "|" | ":|" | "|:" | ":|:"
+    fermata: bool = False
+    volta: Optional[int] = None
+    da_capo: bool = False
+    dal_segno: bool = False
+    segno: bool = False
+    fine: bool = False
 
 
 @dataclass
@@ -384,6 +390,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         return (3.0 * sp <= c.h <= 4.4 * sp and 0.8 * sp <= c.w <= 2.2 * sp and abs(c.cy - staff.lines[2]) <= 0.7 * sp)
 
     key_accs, last_x1, idx = [], header_end, 0
+    consumed_header: set[int] = set()
     while idx < len(tail):
         c = tail[idx]
         if c.cy < staff.top - 1.2 * sp or c.cy > staff.bottom + 1.2 * sp:
@@ -406,6 +413,8 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                     and not _time_cluster(tail, idx + advance, c.x1, staff)):
                 break  # belongs to the first note, not to the key signature
             key_accs.append((kind, c))
+            for k in range(idx, idx + advance):
+                consumed_header.add(tail[k].id)
             _mark(res, "key", c.bbox, kind)
             last_x1, idx = c.x1, idx + advance
             continue
@@ -451,7 +460,9 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             header_end = max(a.x1, b.x1)
             idx += 2
 
-    content = tail[idx:]
+    extra_offstaff = [c for c in tail[:idx]
+                      if c.id not in consumed_header and (c.cy < staff.top - 1.2 * sp or c.cy > staff.bottom + 1.2 * sp)]
+    content = sorted(extra_offstaff + tail[idx:], key=lambda c: c.x0)
 
     # ---- content ------------------------------------------------------------------
     notes: list[Item] = []
@@ -559,11 +570,15 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         return 1
 
     bar_items, repeat_dot_ids = _detect_repeat_bars(bars, content, header_end, staff)
+    fermatas, fermata_ids = _detect_fermatas(content, staff)
+    volta_brackets, volta_ids = _detect_voltas(content, bar_items, staff)
+    segnos, segno_ids = _detect_segno(content, staff)
+    skip_ids = repeat_dot_ids | fermata_ids | volta_ids | segno_ids
 
     c_idx = 0
     while c_idx < len(content):
         c = content[c_idx]
-        if c.id in repeat_dot_ids:
+        if c.id in skip_ids:
             c_idx += 1
             continue
         heads = comp_heads[c.id]
@@ -650,6 +665,39 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         else:
             diag("GRACE_NOTE_ORPHAN", "info", "grace note with no note after it; ignored")
     res.items.extend(merged)
+    note_rest = sorted(merged + [i for i in res.items if i.kind == "rest"], key=lambda i: i.x)
+    for arc, dot in fermatas:
+        target = min((it for it in note_rest if abs(it.x - dot.cx) <= 1.2 * sp),
+                     key=lambda it: abs(it.x - dot.cx), default=None)
+        if target is not None:
+            target.fermata = True
+            fb = (min(arc.x0, dot.x0), min(arc.y0, dot.y0), max(arc.x1, dot.x1), max(arc.y1, dot.y1))
+            _mark(res, "fermata", fb, "fermata")
+    for vx0, vy0, vx1, vy1, vnum in volta_brackets:
+        b_match = min((b for b in bar_items if abs(b.x - vx0) <= 2.0 * sp),
+                      key=lambda b: abs(b.x - vx0), default=None)
+        if b_match is not None:
+            b_match.volta = vnum
+            left_x = b_match.x
+        else:
+            it_match = next((it for it in note_rest if it.x >= vx0 - 0.5 * sp), None)
+            if it_match is not None:
+                it_match.volta = vnum
+            left_x = float(vx0)
+        for b in bar_items:
+            if left_x + 2.0 * sp < b.x < vx1 - 2.0 * sp:
+                b.volta = vnum
+        _mark(res, "volta", (vx0, vy0, vx1, vy1), f"{vnum}.")
+    for sx, sbbox in segnos:
+        b_match = min((b for b in bar_items if abs(b.x - sx) <= 2.0 * sp),
+                      key=lambda b: abs(b.x - sx), default=None)
+        if b_match is not None:
+            b_match.segno = True
+        else:
+            it_match = next((it for it in note_rest if it.x >= sx - 0.5 * sp), None)
+            if it_match is not None:
+                it_match.segno = True
+        _mark(res, "segno", sbbox, "segno")
     for it in bar_items:
         res.items.append(it)
         _mark(res, "bar", it.bbox, it.bar_kind)
@@ -703,6 +751,124 @@ def _detect_repeat_bars(bars: list[Comp], content: list[Comp], header_end: float
                 used_dots.add(d.id)
         items.append(Item("bar", (bx0 + bx1) / 2, (bx0, by0, bx1, by1), 1.0, grp[0].id, bar_kind=kind))
     return items, used_dots
+
+
+def _detect_fermatas(content: list[Comp], staff: Staff) -> tuple[list[tuple[Comp, Comp]], set[int]]:
+    """Detect fermatas (curved arc + centered dot) above or below the staff."""
+    sp = staff.spacing
+    arcs = [c for c in content
+            if 1.0 * sp <= c.w <= 2.8 * sp and 0.35 * sp <= c.h <= 1.4 * sp and c.w >= 1.3 * c.h
+            and c.area / (c.w * c.h) <= 0.65
+            and ((staff.top - 5.0 * sp <= c.cy <= staff.top - 0.2 * sp)
+                 or (staff.bottom + 0.2 * sp <= c.cy <= staff.bottom + 5.0 * sp))]
+    dots = [c for c in content
+            if 0.15 * sp <= c.w <= 0.65 * sp and 0.15 * sp <= c.h <= 0.65 * sp
+            and c.area / (c.w * c.h) >= 0.40]
+    found: list[tuple[Comp, Comp]] = []
+    used: set[int] = set()
+    for arc in arcs:
+        h, w = arc.mask.shape
+        if h < 3 or w < 5:
+            continue
+        top_mid = float(arc.mask[: max(1, h // 3), w // 3 : 2 * w // 3].mean())
+        bot_mid = float(arc.mask[2 * h // 3 :, w // 3 : 2 * w // 3].mean())
+        upright_shape = top_mid >= 0.30 and bot_mid <= 0.25
+        inverted_shape = bot_mid >= 0.30 and top_mid <= 0.25
+        if not (upright_shape or inverted_shape):
+            continue
+        for dot in dots:
+            if dot.id in used or abs(arc.cx - dot.cx) > 0.45 * sp:
+                continue
+            if upright_shape and arc.y0 <= dot.y0 and dot.y1 <= arc.y1 + 0.5 * sp and dot.cy >= arc.y0 + 0.35 * arc.h:
+                found.append((arc, dot))
+                used.update((arc.id, dot.id))
+                break
+            if inverted_shape and arc.y1 >= dot.y1 and dot.y0 >= arc.y0 - 0.5 * sp and dot.cy <= arc.y1 - 0.35 * arc.h:
+                found.append((arc, dot))
+                used.update((arc.id, dot.id))
+                break
+    return found, used
+
+
+def _read_volta_digit(c: Comp, sp: float) -> Optional[int]:
+    """Match a small component inside a volta bracket against digits 1..4."""
+    if not (0.6 * sp <= c.h <= 2.5 * sp and 0.2 * sp <= c.w <= 2.0 * sp):
+        return None
+    ranked = cvdigits.classify_digit(c.mask)
+    if ranked and ranked[0][1] >= 0.65 and ranked[0][0] in ("1", "2", "3", "4"):
+        return int(ranked[0][0])
+    return None
+
+
+def _detect_voltas(content: list[Comp], bar_items: list[Item], staff: Staff) -> tuple[list[tuple[int, int, int, int, int]], set[int]]:
+    """Detect volta ending brackets (1., 2., ...) above the staff."""
+    sp = staff.spacing
+    brackets: list[Comp] = []
+    for c in content:
+        if not (staff.top - 7.5 * sp <= c.y0 <= staff.top - 0.8 * sp):
+            continue
+        if c.y1 > staff.top + 0.2 * sp or c.h > 2.5 * sp:
+            continue
+        if c.w < 3.0 * sp or c.h < 0.8 * sp:
+            continue
+        if c.area / (c.w * c.h) > 0.22:
+            continue
+        top_rows = max(2, int(round(0.35 * sp)))
+        left_cols = max(2, int(round(0.35 * sp)))
+        top_cov = float(c.mask[:top_rows, :].any(axis=0).mean())
+        left_cov = float(c.mask[:, :left_cols].any(axis=1).mean())
+        if top_cov >= 0.75 and left_cov >= 0.60:
+            brackets.append(c)
+    brackets.sort(key=lambda c: c.x0)
+    used: set[int] = set(b.id for b in brackets)
+    out: list[tuple[int, int, int, int, int]] = []
+    repeat_ends = [b for b in bar_items if b.bar_kind in (":|", ":|:")]
+    next_num = 1
+    for br in brackets:
+        digit = None
+        for c in content:
+            if c.id in used:
+                continue
+            if br.x0 <= c.cx <= br.x0 + 3.5 * sp and br.y0 <= c.cy <= min(br.y0 + 3.5 * sp, staff.top - 0.3 * sp):
+                if c.h <= 2.5 * sp and c.w <= 2.0 * sp:
+                    used.add(c.id)
+                if digit is None:
+                    d = _read_volta_digit(c, sp)
+                    if d is not None:
+                        digit = d
+        if digit is None:
+            if any(abs(b.x - br.x1) <= 2.0 * sp for b in repeat_ends):
+                digit = 1
+            elif any(abs(b.x - br.x0) <= 2.0 * sp for b in repeat_ends):
+                digit = 2
+            else:
+                digit = next_num
+        next_num = digit + 1
+        out.append((br.x0, br.y0, br.x1, br.y1, digit))
+    return out, used
+
+
+def _detect_segno(content: list[Comp], staff: Staff) -> tuple[list[tuple[float, tuple[int, int, int, int]]], set[int]]:
+    """Detect segno glyphs above the staff (S-shape flanked by two small dots)."""
+    sp = staff.spacing
+    dots = [c for c in content
+            if 0.15 * sp <= c.w <= 0.45 * sp and 0.15 * sp <= c.h <= 0.45 * sp
+            and c.area / (c.w * c.h) >= 0.40]
+    found: list[tuple[float, tuple[int, int, int, int]]] = []
+    used: set[int] = set()
+    for c in content:
+        if not (staff.top - 4.5 * sp <= c.cy <= staff.top - 0.5 * sp):
+            continue
+        if not (1.2 * sp <= c.h <= 2.8 * sp and 0.7 * sp <= c.w <= 2.0 * sp):
+            continue
+        left_d = next((d for d in dots if d.id not in used and c.x0 - 0.6 * sp <= d.cx <= c.x0 + 0.3 * sp and abs(d.cy - c.cy) <= 0.5 * sp), None)
+        right_d = next((d for d in dots if d.id not in used and c.x1 - 0.3 * sp <= d.cx <= c.x1 + 0.6 * sp and abs(d.cy - c.cy) <= 0.5 * sp), None)
+        if left_d is not None and right_d is not None:
+            bbox = (min(c.x0, left_d.x0), min(c.y0, left_d.y0, right_d.y0),
+                    max(c.x1, right_d.x1), max(c.y1, left_d.y1, right_d.y1))
+            found.append((c.cx, bbox))
+            used.update((c.id, left_d.id, right_d.id))
+    return found, used
 
 
 

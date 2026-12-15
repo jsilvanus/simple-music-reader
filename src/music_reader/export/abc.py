@@ -55,12 +55,15 @@ def export_abc(score: Score, title: str | None = None) -> str:
         return "\n".join(out) + "\n"
 
     key = score.key
-    bars: list[tuple[bool, str, bool]] = []
+    bars: list[tuple[bool, int | None, str, bool]] = []
+    prev_volta: int | None = None
     for m in voice.measures:
         # accidental state is per bar: (step, octave) -> alter in force
         state: dict[tuple[str, int], int] = {}
         toks: list[str] = []
         run = 0  # events of the tuplet that is open
+        if m.segno:
+            toks.append("!segno!")
         for e in m.events:
             if e.tuplet and run == 0:
                 toks.append(f"({e.tuplet[0]}")
@@ -68,18 +71,28 @@ def export_abc(score: Score, title: str | None = None) -> str:
             if run:
                 run -= 1
             toks.append(_event_token(e, key, state, unit))
-        bars.append((m.repeat_start, " ".join(toks), m.repeat_end))
+        if m.fine:
+            toks.append("!fine!")
+        if m.da_capo:
+            toks.append("!D.C.!")
+        if m.dal_segno:
+            toks.append("!D.S.!")
+        volta_start = m.volta if (m.volta is not None and m.volta != prev_volta) else None
+        prev_volta = m.volta
+        bars.append((m.repeat_start, volta_start, " ".join(toks), m.repeat_end))
     body: list[str] = []
     for i in range(0, len(bars), 4):
         chunk_bars = bars[i : i + 4]
         parts = []
-        for j, (rep_s, txt, rep_e) in enumerate(chunk_bars):
+        for j, (rep_s, volta_start, txt, rep_e) in enumerate(chunk_bars):
             is_last = i + j == len(bars) - 1
             end_bar = ":|" if rep_e else ("|]" if is_last else "|")
+            prefix = ""
             if rep_s:
-                parts.append(f"|: {txt} {end_bar}")
-            else:
-                parts.append(f"{txt} {end_bar}")
+                prefix += "|: "
+            if volta_start is not None:
+                prefix += f"[{volta_start} "
+            parts.append(f"{prefix}{txt} {end_bar}")
         body.append(" ".join(parts))
     out.extend(body)
     return "\n".join(out) + "\n"
@@ -87,8 +100,9 @@ def export_abc(score: Score, title: str | None = None) -> str:
 
 def _event_token(e: Event, key, state, unit: Fraction) -> str:
     length = _length_token(_written(e), unit)
+    ferm = "!fermata!" if e.fermata else ""
     if e.kind == "rest":
-        return f"z{length}"
+        return f"{ferm}z{length}"
     graces = ""
     if e.graces:
         gt = []
@@ -102,4 +116,4 @@ def _event_token(e: Event, key, state, unit: Fraction) -> str:
     if p.alter != in_force:
         acc = _ACC[p.alter]
     state[(p.step, p.octave)] = p.alter
-    return f"{graces}{acc}{_pitch_token(p)}{length}{'-' if e.tie_start else ''}"
+    return f"{ferm}{graces}{acc}{_pitch_token(p)}{length}{'-' if e.tie_start else ''}"

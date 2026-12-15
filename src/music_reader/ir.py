@@ -81,6 +81,7 @@ class Event:
     source: Optional[Source] = None
     tuplet: Optional[tuple[int, int]] = None  # (actual, normal), e.g. (3, 2) for a triplet; ``duration`` is the sounding length
     graces: list[Pitch] = field(default_factory=list)  # grace notes before this note: they take no time
+    fermata: bool = False
 
     def __post_init__(self):
         if self.kind not in ("note", "rest"):
@@ -98,6 +99,11 @@ class Measure:
     source: Optional[Source] = None
     repeat_start: bool = False
     repeat_end: bool = False
+    volta: Optional[int] = None  # 1, 2, ... for 1st/2nd endings
+    da_capo: bool = False
+    dal_segno: bool = False
+    segno: bool = False
+    fine: bool = False
 
     @property
     def duration(self) -> Fraction:
@@ -116,16 +122,59 @@ class Voice:
             yield from m.events
 
     def expanded_events(self):
-        """Yield events in playback order, unrolling repeat sections once."""
+        """Yield events in playback order, unrolling repeat sections (with voltas) and D.C./D.S./Fine."""
+        n = len(self.measures)
+        if n == 0:
+            return
+        segno_idx = next((idx for idx, m in enumerate(self.measures) if m.segno), 0)
         start = 0
-        for i, m in enumerate(self.measures):
-            if m.repeat_start:
+        pass_num = 1
+        dc_ds_done = False
+        i = 0
+        steps = 0
+        max_steps = n * 10 + 10
+        while i < n and steps < max_steps:
+            steps += 1
+            m = self.measures[i]
+            if m.repeat_start and pass_num == 1 and not dc_ds_done:
                 start = i
+            if m.volta is not None and m.volta != pass_num:
+                i += 1
+                continue
             yield from m.events
-            if m.repeat_end:
-                for rm in self.measures[start : i + 1]:
-                    yield from rm.events
-                start = i + 1
+            if dc_ds_done and m.fine:
+                break
+            if not dc_ds_done:
+                if m.da_capo:
+                    dc_ds_done = True
+                    start = 0
+                    pass_num = 1
+                    i = 0
+                    continue
+                if m.dal_segno:
+                    dc_ds_done = True
+                    start = segno_idx
+                    pass_num = 1
+                    i = segno_idx
+                    continue
+                if m.repeat_end:
+                    nxt_volta = self.measures[i + 1].volta if i + 1 < n else None
+                    if pass_num == 1:
+                        pass_num = 2
+                        i = start
+                        continue
+                    if m.volta is not None and m.volta == pass_num and nxt_volta == pass_num + 1:
+                        pass_num += 1
+                        i = start
+                        continue
+                    pass_num = 1
+                    start = i + 1
+                elif m.volta is not None and m.volta == pass_num and pass_num > 1:
+                    nxt_volta = self.measures[i + 1].volta if i + 1 < n else None
+                    if nxt_volta != pass_num:
+                        pass_num = 1
+                        start = i + 1
+            i += 1
 
 
 @dataclass(frozen=True)

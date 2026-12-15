@@ -49,13 +49,34 @@ def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature,
             if it.kind == "bar":
                 if it.bar_kind in (":|", ":|:"):
                     measure.repeat_end = True
+                if it.da_capo:
+                    measure.da_capo = True
+                if it.dal_segno:
+                    measure.dal_segno = True
+                if it.fine:
+                    measure.fine = True
                 close()
                 if it.bar_kind in ("|:", ":|:"):
                     measure.repeat_start = True
+                if it.volta is not None:
+                    measure.volta = it.volta
+                if it.segno:
+                    measure.segno = True
                 continue
+            if it.volta is not None and measure.volta is None:
+                measure.volta = it.volta
+            if it.segno:
+                measure.segno = True
+            if it.da_capo:
+                measure.da_capo = True
+            if it.dal_segno:
+                measure.dal_segno = True
+            if it.fine:
+                measure.fine = True
             onset = measure.duration
             if it.kind == "rest":
-                ev = Event("rest", it.duration, onset=onset, measure=measure.index, confidence=it.conf, source=src, tuplet=it.tuplet)
+                ev = Event("rest", it.duration, onset=onset, measure=measure.index, confidence=it.conf,
+                           source=src, tuplet=it.tuplet, fermata=it.fermata)
             else:
                 d = base + it.pos
                 step = "CDEFGAB"[d % 7]
@@ -67,7 +88,7 @@ def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature,
                 state[(step, octave)] = alter
                 ev = Event("note", it.duration, Pitch(step, octave, alter), onset, measure.index,
                            accidental=it.accidental, dots=it.dots, tie_start=it.tie_start,
-                           confidence=it.conf, source=src, tuplet=it.tuplet)
+                           confidence=it.conf, source=src, tuplet=it.tuplet, fermata=it.fermata)
                 for g in it.graces:  # sounding pitch under the key and the bar so far; a grace note changes neither
                     gd = base + g.pos
                     gstep = "CDEFGAB"[gd % 7]
