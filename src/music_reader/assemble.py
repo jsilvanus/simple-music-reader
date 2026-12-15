@@ -6,7 +6,20 @@ from fractions import Fraction
 from typing import Optional
 
 from .cv.symbols import BASE_BASS, BASE_TREBLE, Item, StaffResult
-from .ir import Diagnostic, Event, KeySignature, Measure, Meter, Pitch, Score, Source, Voice
+from .ir import (
+    _MAJOR_TONICS,
+    _MINOR_TONICS,
+    STEPS,
+    Diagnostic,
+    Event,
+    KeySignature,
+    Measure,
+    Meter,
+    Pitch,
+    Score,
+    Source,
+    Voice,
+)
 
 _ALTER = {"#": 1, "b": -1, "n": 0}
 
@@ -30,12 +43,58 @@ def infer_meter(measures: list[Measure]) -> Optional[Meter]:
     return None
 
 
-def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature, diagnostics: list[Diagnostic]) -> Voice:
+def _parse_tonic(name: str) -> tuple[str, int]:
+    step = name[0]
+    alter = 1 if "#" in name else (-1 if "b" in name else 0)
+    return step, alter
+
+
+def infer_key_mode(fifths: int, voice: Voice) -> str:
+    """Infer 'minor' when musical evidence strongly indicates the relative minor, else 'major'."""
+    notes = [e for e in voice.events() if e.kind == "note" and e.pitch is not None]
+    if len(notes) < 3:
+        return "major"
+    ks = KeySignature(fifths, "major")
+    maj_tonic = _parse_tonic(_MAJOR_TONICS[fifths])
+    min_tonic = _parse_tonic(_MINOR_TONICS[fifths])
+    lt_step = STEPS[(STEPS.index(min_tonic[0]) - 1) % 7]
+    lt_tone = (lt_step, ks.alter_for(lt_step) + 1)
+
+    score = 0
+    last = (notes[-1].pitch.step, notes[-1].pitch.alter)
+    if last == min_tonic:
+        score += 3
+    elif last == maj_tonic:
+        score -= 3
+
+    first = (notes[0].pitch.step, notes[0].pitch.alter)
+    if first == min_tonic:
+        score += 1
+    elif first == maj_tonic:
+        score -= 1
+
+    lt_count = sum(1 for e in notes if (e.pitch.step, e.pitch.alter) == lt_tone)
+    if lt_count >= 2:
+        score += 4
+    elif lt_count == 1:
+        score += 3
+
+    return "minor" if score >= 3 else "major"
+
+
+def build_voice(
+    selected: list[tuple[StaffResult, int, int]],
+    key: KeySignature,
+    diagnostics: list[Diagnostic],
+    allow_key_changes: bool = True,
+) -> Voice:
     """``selected``: (staff result, page number, system index) in reading order."""
     voice = Voice("1", "melody")
     measure = Measure(0)
     state: dict[tuple[str, int], int] = {}
     prev_tied: Optional[Event] = None
+    active_key = key
+    active_clef: Optional[str] = None
 
     def close():
         nonlocal measure, state
@@ -45,9 +104,29 @@ def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature,
         state = {}
 
     for res, page, system in selected:
-        base = BASE_BASS if res.clef == "bass" else BASE_TREBLE
+        if active_clef is None:
+            active_clef = res.clef
+            if active_clef == "bass":
+                measure.clef = "bass"
+        elif res.clef != active_clef:
+            active_clef = res.clef
+            measure.clef = active_clef
+        if allow_key_changes and res.key_fifths is not None and res.key_fifths != active_key.fifths:
+            active_key = KeySignature(res.key_fifths, active_key.mode)
+            measure.key_fifths = res.key_fifths
         for it in res.items:
             src = Source(page, it.bbox, system, res.staff.index, it.comp)
+            if it.kind == "key_change":
+                if allow_key_changes and it.key_fifths is not None and it.key_fifths != active_key.fifths:
+                    active_key = KeySignature(it.key_fifths, active_key.mode)
+                    measure.key_fifths = it.key_fifths
+                continue
+            if it.kind == "clef_change":
+                if it.clef is not None and it.clef != active_clef:
+                    active_clef = it.clef
+                    measure.clef = it.clef
+                continue
+            base = BASE_BASS if active_clef == "bass" else BASE_TREBLE
             if it.kind == "bar":
                 if it.bar_kind in (":|", ":|:"):
                     measure.repeat_end = True
@@ -86,7 +165,7 @@ def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature,
                 if it.accidental:
                     alter = _ALTER[it.accidental]
                 else:
-                    alter = state.get((step, octave), key.alter_for(step))
+                    alter = state.get((step, octave), active_key.alter_for(step))
                 state[(step, octave)] = alter
                 ev = Event("note", it.duration, Pitch(step, octave, alter), onset, measure.index,
                            accidental=it.accidental, dots=it.dots, tie_start=it.tie_start,
@@ -95,7 +174,7 @@ def build_voice(selected: list[tuple[StaffResult, int, int]], key: KeySignature,
                 for g in it.graces:  # sounding pitch under the key and the bar so far; a grace note changes neither
                     gd = base + g.pos
                     gstep = "CDEFGAB"[gd % 7]
-                    ev.graces.append(Pitch(gstep, gd // 7, state.get((gstep, gd // 7), key.alter_for(gstep))))
+                    ev.graces.append(Pitch(gstep, gd // 7, state.get((gstep, gd // 7), active_key.alter_for(gstep))))
                 if prev_tied is not None:
                     if prev_tied.pitch == ev.pitch:
                         ev.tie_stop = True

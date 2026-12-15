@@ -105,6 +105,8 @@ class Measure:
     dal_segno: bool = False
     segno: bool = False
     fine: bool = False
+    key_fifths: Optional[int] = None
+    clef: Optional[str] = None
 
     @property
     def duration(self) -> Fraction:

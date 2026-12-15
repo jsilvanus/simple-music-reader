@@ -7,7 +7,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from ..assemble import build_voice, infer_meter
+from ..assemble import build_voice, infer_key_mode, infer_meter
 from ..cv import camera as cvcamera
 from ..cv import staff as cvstaff
 from ..cv import symbols as cvsym
@@ -100,12 +100,21 @@ class ClassicalBackend:
             first = key_candidates[0][0]
             for f, pno, si in key_candidates:
                 if f != first:
-                    score.diagnostics.append(Diagnostic("KEY_CHANGE", "warning",
-                        f"key signature differs between systems ({first} vs {f} fifths); the first is used", Source(pno, None, si)))
+                    score.diagnostics.append(Diagnostic("KEY_CHANGE", "info",
+                        f"key signature changes between systems ({first} to {f} fifths)", Source(pno, None, si)))
                     break
             score.key = KeySignature(first, inferred=True)
-            score.diagnostics.append(Diagnostic("KEY_MODE", "info", "major/minor cannot be told from the key signature; written as major"))
-        score.voices = [build_voice(selected, score.key, score.diagnostics)]
+        voice = build_voice(selected, score.key, score.diagnostics, allow_key_changes=not bool(options.key))
+        if not options.key:
+            inferred_mode = infer_key_mode(score.key.fifths, voice)
+            score.key = KeySignature(score.key.fifths, inferred_mode, inferred=True)
+            if inferred_mode == "minor":
+                score.diagnostics.append(Diagnostic("KEY_MODE", "info",
+                    f"inferred minor key ({score.key.tonic}m) from tonic/leading-tone evidence"))
+            elif key_candidates:
+                score.diagnostics.append(Diagnostic("KEY_MODE", "info",
+                    "major/minor cannot be told from the key signature; written as major"))
+        score.voices = [voice]
         if options.lyrics_text and score.melody is not None:
             has_vec_lyrics = any(e.lyrics for e in score.melody.events() if e.kind == "note")
             if not has_vec_lyrics:

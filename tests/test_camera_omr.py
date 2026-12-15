@@ -179,7 +179,9 @@ def test_cli_camera_flag(tmp_path):
     rc = cli.main([str(img_path), "--camera", "-o", str(out_abc)])
     assert rc == 0
     assert out_abc.exists()
-    assert "K:C" in out_abc.read_text(encoding="utf-8")
+    abc_text = out_abc.read_text(encoding="utf-8")
+    assert "K:C" in abc_text or "K:Am" in abc_text
+    assert "E2 G2 B2 d2" in abc_text
 
 
 def test_combined_tilt_and_shadow_photo(tmp_path):

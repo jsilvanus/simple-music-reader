@@ -294,7 +294,7 @@ def _try_merge_accidental(c1: Comp, c2: Comp, sp: float) -> Optional[tuple[str, 
 
 @dataclass
 class Item:
-    kind: str  # "note" | "rest" | "bar"
+    kind: str  # "note" | "rest" | "bar" | "key_change" | "clef_change"
     x: float
     bbox: tuple
     conf: float
@@ -318,6 +318,8 @@ class Item:
     segno: bool = False
     fine: bool = False
     lyrics: list[str] = field(default_factory=list)
+    key_fifths: Optional[int] = None
+    clef: Optional[str] = None
 
 
 @dataclass
@@ -589,6 +591,12 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     volta_brackets, volta_ids = _detect_voltas(content, bar_items, staff)
     segnos, segno_ids = _detect_segno(content, staff)
     skip_ids = repeat_dot_ids | fermata_ids | volta_ids | segno_ids | mid_time_ids
+    mid_clefs, mid_clef_ids = _detect_mid_clefs(content, bar_items, skip_ids, comp_heads, staff, res)
+    skip_ids |= mid_clef_ids
+    mid_keys, mid_key_ids = _detect_mid_key_changes(content, bar_items, double_bars, skip_ids, heads_of, staff, res)
+    skip_ids |= mid_key_ids
+    res.items.extend(mid_clefs)
+    res.items.extend(mid_keys)
 
     c_idx = 0
     while c_idx < len(content):
@@ -886,6 +894,146 @@ def _detect_segno(content: list[Comp], staff: Staff) -> tuple[list[tuple[float, 
             found.append((c.cx, bbox))
             used.update((c.id, left_d.id, right_d.id))
     return found, used
+
+
+def _detect_mid_clefs(
+    content: list[Comp],
+    bar_items: list[Item],
+    skip_ids: set[int],
+    comp_heads: dict[int, list[Head]],
+    staff: Staff,
+    res: StaffResult,
+) -> tuple[list[Item], set[int]]:
+    """Detect mid-system treble or bass clef changes."""
+    sp = staff.spacing
+    items: list[Item] = []
+    used: set[int] = set()
+    for c in content:
+        if c.id in skip_ids or c.id in used:
+            continue
+        near_bar_after = next((b for b in bar_items if 0 < c.x0 - b.bbox[2] <= 2.8 * sp), None)
+        near_bar_before = next((b for b in bar_items if 0 < b.bbox[0] - c.x1 <= 2.2 * sp), None)
+
+        # Mid-system treble clef: tall glyph spanning staff with a central vertical spine
+        if (4.2 * sp <= c.h <= 8.5 * sp and 0.9 * sp <= c.w <= 3.5 * sp
+                and c.y0 <= staff.lines[0] + 0.5 * sp and c.y1 >= staff.lines[3] - 0.3 * sp):
+            mid_st = [x for x, _r in strokes(c, 0.50) if 0.25 * c.w <= x <= 0.75 * c.w]
+            if mid_st:
+                emit_x = (near_bar_before.x + 0.01) if near_bar_before is not None else c.cx
+                items.append(Item("clef_change", emit_x, c.bbox, 0.9, c.id, clef="treble"))
+                used.add(c.id)
+                comp_heads[c.id] = []
+                _mark(res, "clef", c.bbox, "treble (mid)", 0.9)
+                continue
+
+        # Mid-system bass clef: upper-staff curved body + two dots (or top-heavy next to barline)
+        if (2.0 * sp <= c.h <= 4.3 * sp and 0.8 * sp <= c.w <= 3.0 * sp
+                and staff.top - 0.6 * sp <= c.y0 <= staff.lines[1] + 0.5 * sp
+                and c.y1 <= staff.bottom + 0.6 * sp
+                and not strokes(c, 0.70)
+                and not any(h.hollow for h in comp_heads.get(c.id, []))):
+            dots_r = [
+                d for d in content
+                if d.id != c.id and d.id not in skip_ids and d.id not in used
+                and 0 < d.x0 - c.x1 <= 1.0 * sp
+                and 0.12 * sp <= d.w <= 0.65 * sp and 0.12 * sp <= d.h <= 0.65 * sp
+            ]
+            top_d = [d for d in dots_r if staff.lines[0] - 0.3 * sp <= d.cy <= staff.lines[1] + 0.1 * sp]
+            bot_d = [d for d in dots_r if staff.lines[1] - 0.1 * sp <= d.cy <= staff.lines[2] + 0.3 * sp]
+            dot_pair = next(((td, bd) for td in top_d for bd in bot_d if abs(td.cx - bd.cx) <= 0.5 * sp), None)
+            top_ink = int(c.mask[: max(1, c.h // 2), :].sum())
+            bot_ink = int(c.mask[c.h // 2 :, :].sum())
+            top_heavy = top_ink >= 1.35 * max(1, bot_ink) and c.cy < staff.lines[2] + 0.1 * sp
+            if dot_pair is not None or ((near_bar_after is not None or near_bar_before is not None) and top_heavy):
+                emit_x = (near_bar_before.x + 0.01) if near_bar_before is not None else c.cx
+                items.append(Item("clef_change", emit_x, c.bbox, 0.85, c.id, clef="bass"))
+                used.add(c.id)
+                comp_heads[c.id] = []
+                if dot_pair is not None:
+                    used.add(dot_pair[0].id)
+                    used.add(dot_pair[1].id)
+                    comp_heads[dot_pair[0].id] = []
+                    comp_heads[dot_pair[1].id] = []
+                _mark(res, "clef", c.bbox, "bass (mid)", 0.85)
+    return items, used
+
+
+def _detect_mid_key_changes(
+    content: list[Comp],
+    bar_items: list[Item],
+    double_bars: list[tuple[int, int]],
+    skip_ids: set[int],
+    heads_of,
+    staff: Staff,
+    res: StaffResult,
+) -> tuple[list[Item], set[int]]:
+    """Detect mid-system key-signature changes following a barline or double barline."""
+    sp = staff.spacing
+    items: list[Item] = []
+    used: set[int] = set()
+    for bi in bar_items:
+        is_double = any(x0 - 0.2 * sp <= bi.x <= x1 + 0.2 * sp for x0, x1 in double_bars)
+        last_x1 = float(bi.bbox[2])
+        start_idx = next((k for k, c in enumerate(content) if c.x0 >= last_x1 - 0.2 * sp), None)
+        if start_idx is None:
+            continue
+        accs_seq: list[tuple[str, Comp, list[int]]] = []
+        idx = start_idx
+        while idx < len(content):
+            c = content[idx]
+            if c.id in skip_ids or c.id in used:
+                # A mid-system clef right after the barline precedes the new key signature
+                if not accs_seq and c.x0 - last_x1 <= 3.0 * sp and c.y1 >= staff.top and c.y0 <= staff.bottom:
+                    last_x1 = max(last_x1, float(c.x1))
+                idx += 1
+                continue
+            if c.cy < staff.top - 1.2 * sp or c.cy > staff.bottom + 1.2 * sp:
+                idx += 1
+                continue
+            if c.x0 - last_x1 > 2.5 * sp:
+                break
+            kind = classify_accidental(c, sp)
+            advance = 1
+            orig_ids = [c.id]
+            if kind is None and idx + 1 < len(content) and content[idx + 1].id not in skip_ids:
+                m = _try_merge_accidental(c, content[idx + 1], sp)
+                if m is not None:
+                    kind, c = m
+                    advance = 2
+                    orig_ids = [content[idx].id, content[idx + 1].id]
+            if kind in ("#", "b", "n"):
+                nxt = next((content[k] for k in range(idx + advance, len(content)) if content[k].id not in skip_ids), None)
+                if not accs_seq and not is_double and nxt is not None and heads_of(nxt) and nxt.x0 - c.x1 <= 1.5 * sp:
+                    break  # single accidental on the first note after a single barline
+                accs_seq.append((kind, c, orig_ids))
+                last_x1 = float(c.x1)
+                idx += advance
+                continue
+            break
+        if not accs_seq:
+            continue
+        if len(accs_seq) == 1 and not is_double:
+            continue
+        sharps = [a for a in accs_seq if a[0] == "#"]
+        flats = [a for a in accs_seq if a[0] == "b"]
+        nats = [a for a in accs_seq if a[0] == "n"]
+        if sharps and not flats:
+            new_fifths = len(sharps)
+        elif flats and not sharps:
+            new_fifths = -len(flats)
+        elif nats and not sharps and not flats:
+            new_fifths = 0
+        else:
+            continue
+        bx0 = min(a[1].x0 for a in accs_seq)
+        by0 = min(a[1].y0 for a in accs_seq)
+        bx1 = max(a[1].x1 for a in accs_seq)
+        by1 = max(a[1].y1 for a in accs_seq)
+        for _, _, oids in accs_seq:
+            used.update(oids)
+        items.append(Item("key_change", float(bx0), (bx0, by0, bx1, by1), 0.9, accs_seq[0][1].id, key_fifths=new_fifths))
+        _mark(res, "key", (bx0, by0, bx1, by1), f"key {new_fifths:+d}")
+    return items, used
 
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from fractions import Fraction
 from math import gcd
 
-from ..ir import Event, Pitch, Score
+from ..ir import Event, KeySignature, Pitch, Score
 
 _ACC = {1: "^", -1: "_", 0: "="}
 
@@ -63,6 +63,9 @@ def export_abc(score: Score, title: str | None = None) -> str:
         toks: list[str] = []
         note_lyrics: list[tuple[list[str], bool]] = []
         run = 0  # events of the tuplet that is open
+        if m.key_fifths is not None and m.key_fifths != key.fifths:
+            key = KeySignature(m.key_fifths)
+            toks.append(f"[K:{key.tonic}]")
         if m.segno:
             toks.append("!segno!")
         for e in m.events:

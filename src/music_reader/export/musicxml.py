@@ -32,6 +32,8 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
     meter = score.meter
     measures = voice.measures if voice else []
     in_word: dict[int, bool] = {}
+    active_fifths = score.key.fifths
+    active_clef = "treble"
     for idx, m in enumerate(measures):
         prev_volta = measures[idx - 1].volta if idx > 0 else None
         next_volta = measures[idx + 1].volta if idx + 1 < len(measures) else None
@@ -42,15 +44,33 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
             at = ET.SubElement(me, "attributes")
             ET.SubElement(at, "divisions").text = str(DIVISIONS)
             key = ET.SubElement(at, "key")
-            ET.SubElement(key, "fifths").text = str(score.key.fifths)
+            init_fifths = m.key_fifths if m.key_fifths is not None else score.key.fifths
+            active_fifths = init_fifths
+            ET.SubElement(key, "fifths").text = str(init_fifths)
             ET.SubElement(key, "mode").text = score.key.mode
             if meter:
                 t = ET.SubElement(at, "time")
                 ET.SubElement(t, "beats").text = str(meter.numerator)
                 ET.SubElement(t, "beat-type").text = str(meter.denominator)
+            active_clef = m.clef or "treble"
             clef = ET.SubElement(at, "clef")
-            ET.SubElement(clef, "sign").text = "G"
-            ET.SubElement(clef, "line").text = "2"
+            ET.SubElement(clef, "sign").text = "F" if active_clef == "bass" else "G"
+            ET.SubElement(clef, "line").text = "4" if active_clef == "bass" else "2"
+        else:
+            key_changed = m.key_fifths is not None and m.key_fifths != active_fifths
+            clef_changed = m.clef is not None and m.clef != active_clef
+            if key_changed or clef_changed:
+                at = ET.SubElement(me, "attributes")
+                if key_changed:
+                    active_fifths = m.key_fifths
+                    key = ET.SubElement(at, "key")
+                    ET.SubElement(key, "fifths").text = str(active_fifths)
+                    ET.SubElement(key, "mode").text = "major"
+                if clef_changed:
+                    active_clef = m.clef
+                    clef = ET.SubElement(at, "clef")
+                    ET.SubElement(clef, "sign").text = "F" if active_clef == "bass" else "G"
+                    ET.SubElement(clef, "line").text = "4" if active_clef == "bass" else "2"
         if m.repeat_start or volta_start:
             bl = ET.SubElement(me, "barline", location="left")
             if volta_start:
