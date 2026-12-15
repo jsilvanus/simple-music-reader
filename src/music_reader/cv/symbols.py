@@ -151,7 +151,7 @@ def find_holes(bw: np.ndarray, sp: float, half_out: Optional[list[Head]] = None)
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in stats[i])
         if (0.2 * sp * sp <= a <= 0.9 * sp * sp and 0.5 * sp <= w <= 1.3 * sp and 0.25 * sp <= h <= 0.8 * sp):
-            if 0.48 <= a / (w * h) <= 0.9 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
+            if 0.42 <= a / (w * h) <= 0.9 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
                 out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
                 continue
         # Split half-hole cut by a staff line
@@ -570,10 +570,24 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         return 1
 
     bar_items, repeat_dot_ids = _detect_repeat_bars(bars, content, header_end, staff)
+    mid_time_ids: set[int] = set()
+    mid_time_boxes: list[tuple[int, int, int, int]] = []
+    for bi in bar_items:
+        bx1 = bi.bbox[2]
+        t_idx = next((k for k, c in enumerate(content) if c.x0 >= bx1 - 0.2 * sp), None)
+        if t_idx is not None and content[t_idx].x0 - bx1 <= 1.8 * sp:
+            mread = _read_time_block(content, t_idx, float(bx1), staff)
+            if mread is not None:
+                text, conf, label, tbbox, _tx1, used_cnt = mread
+                if conf >= 0.65:
+                    for k in range(t_idx, min(len(content), t_idx + used_cnt)):
+                        mid_time_ids.add(content[k].id)
+                    mid_time_boxes.append(tbbox)
+                    _mark(res, "time", tbbox, label, conf)
     fermatas, fermata_ids = _detect_fermatas(content, staff)
     volta_brackets, volta_ids = _detect_voltas(content, bar_items, staff)
     segnos, segno_ids = _detect_segno(content, staff)
-    skip_ids = repeat_dot_ids | fermata_ids | volta_ids | segno_ids
+    skip_ids = repeat_dot_ids | fermata_ids | volta_ids | segno_ids | mid_time_ids
 
     c_idx = 0
     while c_idx < len(content):
@@ -605,6 +619,8 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         consumed = other(c, c_next)
         c_idx += consumed
     for h in standalone:
+        if any(tb[0] - 0.3 * sp <= h.cx <= tb[2] + 0.3 * sp and tb[1] - 0.3 * sp <= h.cy <= tb[3] + 0.3 * sp for tb in mid_time_boxes):
+            continue
         it = _make_note(staff, None, h, base, ledgers, res, src)
         if it is not None:
             notes.append(it)

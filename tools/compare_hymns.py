@@ -18,14 +18,30 @@ from music_reader.pdfinput import Document
 
 
 def _fix_octave_glitches(midis: list[int]) -> list[int]:
-    """Repair isolated single-note YIN octave jumps (>= 10 st away from both neighbours)."""
-    out = list(midis)
-    for i in range(1, len(out) - 1):
-        for shift in (12, -12):
-            if abs(out[i] - out[i - 1]) >= 10 and abs(out[i] - out[i + 1]) >= 10:
-                if abs((out[i] + shift) - out[i - 1]) <= 7 and abs((out[i] + shift) - out[i + 1]) <= 7:
-                    out[i] += shift
-                    break
+    """Repair isolated single-note YIN octave/subharmonic jumps (>= 10 st away from both neighbours)."""
+    out: list[int] = []
+    for i, m in enumerate(midis):
+        if 0 < i < len(midis) - 1:
+            d1, d2 = m - midis[i - 1], m - midis[i + 1]
+            if (d1 >= 10 and d2 >= 10) or (d1 <= -10 and d2 <= -10):
+                if abs(d1) >= 15 and abs(d2) >= 15 and abs(midis[i + 1] - midis[i - 1]) <= 4:
+                    # Check if any octave shift actually lies on or near the direct path between neighbours
+                    direct = abs(midis[i + 1] - midis[i - 1])
+                    best_shift = min((12, -12, 24, -24), key=lambda s: abs((m + s) - midis[i - 1]) + abs((m + s) - midis[i + 1]))
+                    detour = abs((m + best_shift) - midis[i - 1]) + abs((m + best_shift) - midis[i + 1])
+                    if detour > direct + 2:
+                        continue  # drop isolated subharmonic spike
+                fixed = None
+                for shift in (12, -12, 24, -24):
+                    if abs((m + shift) - midis[i - 1]) <= 7 and abs((m + shift) - midis[i + 1]) <= 7:
+                        fixed = m + shift
+                        break
+                if fixed is not None:
+                    out.append(fixed)
+                    continue
+                if abs(d1) >= 14 and abs(d2) >= 14 and abs(midis[i + 1] - midis[i - 1]) <= 7:
+                    continue  # drop isolated subharmonic spike
+        out.append(m)
     return out
 
 
