@@ -44,11 +44,10 @@ runtime beyond Python are required. The test corpus contains no copyrighted musi
 `pdfinput.analyze` classifies each page:
 
 * `vector`: staff lines, noteheads and barlines are PDF path objects or font glyphs (Sibelius, Finale, MuseScore,
-  LilyPond). The same render-then-CV route is used, but at a resolution chosen from the staff size so edges are crisp.
-  The PDF objects (exact line positions; music-font glyph names such as SMuFL) could be read directly, which would be both
-  more accurate and cheaper; this is *investigated but not implemented* (ROADMAP item 6). What was verified: object
-  counts, image coverage and font names are readable with pypdfium2, and on generated PDFs music is drawn as paths.
-  What was **not** verified: how real Finnish hymn books are produced.
+  LilyPond). `ClassicalBackend` renders at a resolution chosen from the staff size; `VectorBackend` (`--backend vector`,
+  requiring the optional `vector` / `pymupdf` extra) reads PDF paths and music-font glyphs directly via `backends/vector.py`
+  and `backends/smufl.py`, falling back to `ClassicalBackend` on raster/image pages. Verified on generated vector PDFs;
+  real church vector PDFs with embedded music fonts are still to be tested.
 * `raster`: one image covers the page (a scan). Rendering just resamples that image, so recognition quality is bounded by
   the scan resolution. Deskew and light noise are handled (tested on a rotated, noisy rasterised generated page).
 * `image`: a PNG/JPG file was given.
@@ -81,8 +80,11 @@ Verified by tests on generated scores (sizes 4-8 pt staff spacing, rotated/noisy
   handled)
 * two voices on one staff (stacked heads on a common stem or on two stems): `--voice top|bottom` picks the voice that is
   exported, with one `CHORD_OR_POLYPHONY` warning per staff
-* melody staff: with several staves per system the single treble-clef staff is chosen (strategy `treble-clef`);
-  otherwise the first staff is assumed and `AMBIGUOUS_MELODY_STAFF` is raised
+* repeats, voltas (`1.`, `2.`, `3.`), fermatas, segno, and D.C./D.S. (in `ClassicalBackend`, IR `Measure`/`Event`,
+  `Voice.expanded_events()`, ABC and MusicXML export)
+* melody staff: with several staves per system, a single treble-clef staff is chosen (`treble-clef`), or candidate staves
+  are scored by clef, lyric ink density below the staff, pitch range, and stem direction (`scored`); close ties fall back
+  to the first staff with `AMBIGUOUS_MELODY_STAFF`
 * `melody.json` (`music-reader.melody/1`): measures with pitch, MIDI number, duration, onset, tie flag and confidence
   per event, meter and key with their source, `needs_review` and the non-info diagnostics. No images, no pixel
   positions. Additions keep the schema number at 1; a breaking change gets a new number
@@ -93,9 +95,10 @@ Verified by tests on generated scores (sizes 4-8 pt staff spacing, rotated/noisy
 
 Honest list; most items are untested on real engravings.
 
-* **No real church PDF has been tried.** Real fonts differ from the generator (curved flags, slanted beams, thin or heavy
-  stems, wedge-shaped noteheads, treble clefs of other shapes). Expect to retune thresholds (`cv/symbols.py`, all in
-  multiples of the staff spacing).
+* **Real vector church PDFs are still untested.** The classical backend has been benchmarked on 751 real Virsikirja PNG
+  scores (`0.965` mean / `1.000` median similarity against audio pitch tracking), and `VectorBackend` is verified on
+  generated vector PDFs, but real church PDFs with embedded music fonts remain to be tested. Expect to retune SMuFL/font
+  mappings (`backends/smufl.py`) or CV thresholds (`cv/symbols.py`) as new engravings are added.
 * Beams are verified on generated scores only (flat, slanted, groups of 2-4, double beams, also after a scan
   simulation). Beam groups across barlines and engraving fonts with curved or very thick beams are untested.
 * Hollow heads sitting between two lines are found as enclosed white regions because line removal breaks their ring;
@@ -105,13 +108,13 @@ Honest list; most items are untested on real engravings.
   or share one head are not told apart.
 * A flat sign's bowl and a quarter rest can resemble other symbols; accidentals are classified by vertical strokes only.
 * Time-signature digits are read by templates and are the least certain part: a thin serif 6 can read as a 5, and fonts
-  far from the bundled ones may fail (the meter then falls back to the bars). Unusual meters (3/2, 6/4, 5/8 ...) are
-  not in the accepted list.
+  far from the bundled ones may fail (the meter then falls back to the bars). Unusual numerators outside
+  `VALID_NUMERATORS` (`2, 3, 4, 5, 6, 7, 8, 9, 12, 15`) are not in the accepted list.
 * Triplets and grace notes are verified on generated scores at 5-8 pt staff spacing and in a rotated noisy scan; at 4 pt
-  the triplet number crossing a staff line and a scanned grace note are missed. Tempo marks, dynamics, fermatas, repeat
-  signs, voltas, other tuplets, multi-measure rests,
-  clef/key changes inside a system and lyrics are not interpreted. An unrecognised symbol inside the staff is logged as
-  `UNCLASSIFIED_SYMBOL` (info) and drawn red in the debug image.
+  the triplet number crossing a staff line and a scanned grace note are missed. Tempo marks, dynamics,
+  other tuplets, multi-measure rests,
+  clef/key changes inside a system and lyrics are not interpreted (and `VectorBackend` does not yet mirror repeats/voltas/fermatas).
+  An unrecognised symbol inside the staff is logged as `UNCLASSIFIED_SYMBOL` (info) and drawn red in the debug image.
 * Text with closed letters (o, e, a) inside the staff area could be taken for hollow heads; they are rejected when
   they are not on a ledger-line position, but lyrics set very close to the staff are a risk.
 * Staves not joined by a system line are treated as separate systems (`POSSIBLY_UNGROUPED_STAVES` warns when close).
