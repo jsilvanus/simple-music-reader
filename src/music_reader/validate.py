@@ -17,7 +17,8 @@ def validate(score: Score) -> list[Diagnostic]:
         out.append(Diagnostic("NO_MUSIC", "error", "no measures were recognised"))
         return out
     if score.meter is None:
-        out.append(Diagnostic("NO_METER", "warning", "no time signature known; durations are not checked"))
+        if score.notation != "chant":
+            out.append(Diagnostic("NO_METER", "warning", "no time signature known; durations are not checked"))
     else:
         md = score.meter.measure_duration
         last = len(voice.measures) - 1

@@ -107,6 +107,7 @@ class Measure:
     fine: bool = False
     key_fifths: Optional[int] = None
     clef: Optional[str] = None
+    divisio: Optional[str] = None
 
     @property
     def duration(self) -> Fraction:
@@ -302,6 +303,7 @@ class Score:
     diagnostics: list[Diagnostic] = field(default_factory=list)
     selection: dict = field(default_factory=dict)  # how the melody staff was chosen
     meter_source: Optional[str] = None  # "printed" (digits read), "option" (--meter) or "inferred" (from the bars)
+    notation: str = "modern"
 
     @property
     def melody(self) -> Optional[Voice]:

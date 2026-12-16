@@ -9,6 +9,7 @@ import numpy as np
 
 from ..assemble import build_voice, infer_key_mode, infer_meter
 from ..cv import camera as cvcamera
+from ..cv import chant as cvchant
 from ..cv import staff as cvstaff
 from ..cv import symbols as cvsym
 from ..ir import (Diagnostic, KeySignature, Meter, PageInfo, Score, Source, StaffInfo, SystemInfo)
@@ -24,7 +25,10 @@ class ClassicalBackend:
     name = "classical"
 
     def recognize(self, doc: Document, options: RecognitionOptions) -> RecognitionResult:
-        score = Score(metadata={"title": options.title} if options.title else {})
+        score = Score(
+            metadata={"title": options.title} if options.title else {},
+            notation="chant" if options.notation == "chant" else "modern",
+        )
         result = RecognitionResult(score)
         selected = []
         key_candidates: list[tuple[int, int, int]] = []  # (fifths, page, system)
@@ -145,6 +149,9 @@ class ClassicalBackend:
             if any(m != detected_meters[0] for m in detected_meters[1:]):
                 score.diagnostics.append(Diagnostic("TIME_SIGNATURE_CHANGE", "warning",
                     f"time signature differs between systems; the first ({detected_meters[0]}) is used"))
+        elif score.notation == "chant":
+            score.meter = None
+            score.meter_source = None
         else:
             score.meter = infer_meter(score.voices[0].measures)
             score.meter_source = "inferred"
@@ -156,27 +163,27 @@ class ClassicalBackend:
         return result
 
     # ------------------------------------------------------------------------------
-    def _preprocess_single(self, raw_gray: np.ndarray, analysis_kind: str, used_camera: bool):
+    def _preprocess_single(self, raw_gray: np.ndarray, analysis_kind: str, used_camera: bool, line_count: int | None = None):
         """Deskew/camera-preprocess a single page (or split half) and detect its staves."""
         if used_camera:
             gray, bw, skew = cvcamera.preprocess_camera(raw_gray)
-            staves, line_mask = cvstaff.detect_staves(bw)
+            staves, line_mask = cvstaff.detect_staves(bw, line_count=line_count)
             return gray, bw, skew, staves, line_mask, True
         bw0 = cvstaff.binarize(raw_gray)
         skew = cvstaff.estimate_skew(bw0)
         gray = cvstaff.rotate(raw_gray, skew, border=255) if abs(skew) >= 0.15 else raw_gray
         bw = cvstaff.binarize(gray)
-        staves, line_mask = cvstaff.detect_staves(bw)
+        staves, line_mask = cvstaff.detect_staves(bw, line_count=line_count)
         if (analysis_kind == "image" and (not staves or abs(skew) >= 2.8)) or (
             not staves and abs(skew) >= 2.8
         ):
             cam_gray, cam_bw, cam_skew = cvcamera.preprocess_camera(raw_gray)
-            cam_staves, cam_mask = cvstaff.detect_staves(cam_bw)
+            cam_staves, cam_mask = cvstaff.detect_staves(cam_bw, line_count=line_count)
             if cam_staves:
                 return cam_gray, cam_bw, cam_skew, cam_staves, cam_mask, True
         return gray, bw, skew, staves, line_mask, False
 
-    def _prepare_spread_or_page(self, raw_gray: np.ndarray, analysis_kind: str, used_camera: bool):
+    def _prepare_spread_or_page(self, raw_gray: np.ndarray, analysis_kind: str, used_camera: bool, line_count: int | None = None):
         """Preprocess ``raw_gray`` and split into left/right halves if it is a 2-page spread."""
         if used_camera:
             quad = cvcamera.detect_page_quad(raw_gray)
@@ -196,14 +203,14 @@ class ClassicalBackend:
         halves = cvcamera.split_two_page_spread(base_gray, base_bw)
         if len(halves) == 1:
             gray, bw, skew, staves, line_mask, used_camera = self._preprocess_single(
-                raw_gray, analysis_kind, used_camera
+                raw_gray, analysis_kind, used_camera, line_count=line_count
             )
             return gray, skew, [(0, gray, bw, staves, line_mask)], used_camera
 
         processed = []
         for x_off, half_gray in halves:
             h_gray, h_bw, _h_skew, h_staves, h_mask, h_cam = self._preprocess_single(
-                half_gray, analysis_kind, used_camera
+                half_gray, analysis_kind, used_camera, line_count=line_count
             )
             used_camera |= h_cam
             processed.append((x_off, h_gray, h_bw, h_staves, h_mask))
@@ -218,7 +225,10 @@ class ClassicalBackend:
         dpi = options.dpi or 150.0
         raw_gray, dpi = doc.render(pno - 1, dpi)
         used_camera = options.camera
-        gray, skew, regions, used_camera = self._prepare_spread_or_page(raw_gray, analysis.kind, used_camera)
+        line_count = 4 if options.notation == "chant" else (5 if options.notation == "modern" else None)
+        gray, skew, regions, used_camera = self._prepare_spread_or_page(
+            raw_gray, analysis.kind, used_camera, line_count=line_count
+        )
 
         all_staves = [s for _, _, _, st, _ in regions for s in st]
         if all_staves and analysis.kind != "image" and not options.dpi:
@@ -227,7 +237,7 @@ class ClassicalBackend:
                 dpi = float(min(600.0, max(72.0, dpi * TARGET_SPACING / sp)))
                 raw_gray, dpi = doc.render(pno - 1, dpi)
                 gray, skew, regions, used_camera = self._prepare_spread_or_page(
-                    raw_gray, analysis.kind, used_camera
+                    raw_gray, analysis.kind, used_camera, line_count=line_count
                 )
                 all_staves = [s for _, _, _, st, _ in regions for s in st]
 
@@ -267,7 +277,12 @@ class ClassicalBackend:
                 si = len(systems)
                 results = []
                 for s in group:
-                    r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
+                    is_chant = options.notation == "chant" or (options.notation == "auto" and len(s.lines) == 4)
+                    if is_chant:
+                        score.notation = "chant"
+                        r = cvchant.analyze_chant_staff(s, by_staff[s.uid], ledgers, pno, si)
+                    else:
+                        r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
                     if x_off:
                         _offset_staff_result(r, x_off)
                     s.system = si

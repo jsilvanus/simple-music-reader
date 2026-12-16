@@ -13,7 +13,7 @@ import numpy as np
 
 @dataclass
 class Staff:
-    lines: list[float]  # y of the five line centres, top to bottom
+    lines: list[float]  # y of the line centres, top to bottom
     x0: int
     x1: int
     spacing: float
@@ -21,6 +21,11 @@ class Staff:
     system: int = 0
     index: int = 0  # position inside its system, top to bottom
     uid: int = 0  # position on the page, top to bottom
+    n_lines: int = 5
+
+    def __post_init__(self):
+        if isinstance(self.lines, (list, tuple)):
+            self.n_lines = len(self.lines)
 
     @property
     def top(self) -> float:
@@ -28,7 +33,7 @@ class Staff:
 
     @property
     def bottom(self) -> float:
-        return self.lines[4]
+        return self.lines[-1]
 
     @property
     def height(self) -> float:
@@ -85,8 +90,8 @@ def _drop_beams(line_mask: np.ndarray) -> np.ndarray:
     return cv2.bitwise_and(line_mask, cv2.bitwise_not(grown))
 
 
-def detect_staves(bw: np.ndarray) -> tuple[list[Staff], np.ndarray]:
-    """Find five-line staves. Returns (staves sorted top to bottom, staff-line mask)."""
+def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[Staff], np.ndarray]:
+    """Find 5-line or 4-line staves. Returns (staves sorted top to bottom, staff-line mask)."""
     h, w = bw.shape
     klen = max(30, int(0.12 * w))
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (klen, 1))
@@ -109,31 +114,56 @@ def detect_staves(bw: np.ndarray) -> tuple[list[Staff], np.ndarray]:
         else:
             y += 1
 
-    def _valid_group(idx: int) -> bool:
-        if idx + 4 >= len(centres):
+    def _valid_group(idx: int, n: int) -> bool:
+        if idx + n - 1 >= len(centres):
             return False
-        d = np.diff(centres[idx : idx + 5])
+        d = np.diff(centres[idx : idx + n])
         if not (d.min() >= 4 and d.max() <= 1.3 * d.min() + 2 and abs(d.max() - d.min()) <= 0.25 * d.mean()):
             return False
-        s5 = strengths[idx : idx + 5]
-        return min(s5) >= 0.45 * max(s5)
+        sn = strengths[idx : idx + n]
+        return min(sn) >= 0.45 * max(sn)
+
+    def _emit(idx: int, n: int) -> Staff:
+        c = centres[idx : idx + n]
+        sp = float(np.diff(c).mean())
+        mid = int(round(c[n // 2]))
+        band = line_mask[max(0, mid - 1) : mid + 2].any(axis=0)
+        xs = np.nonzero(band)[0]
+        return Staff(c, int(xs.min()), int(xs.max()), sp, float(np.mean(thicks[idx : idx + n])), n_lines=n)
 
     staves: list[Staff] = []
     i = 0
-    while i + 4 < len(centres):
-        if _valid_group(i):
-            if _valid_group(i + 1) and sum(strengths[i + 1 : i + 6]) > sum(strengths[i : i + 5]):
+    min_lines = line_count if line_count is not None else 4
+    while i + min_lines - 1 < len(centres):
+        if line_count in (4, 5):
+            n = line_count
+            if _valid_group(i, n):
+                if _valid_group(i + 1, n) and sum(strengths[i + 1 : i + 1 + n]) > sum(strengths[i : i + n]):
+                    i += 1
+                    continue
+                staves.append(_emit(i, n))
+                i += n
+            else:
                 i += 1
-                continue
-            c = centres[i : i + 5]
-            sp = float(np.diff(c).mean())
-            mid = int(round(c[2]))
-            band = line_mask[max(0, mid - 1) : mid + 2].any(axis=0)
-            xs = np.nonzero(band)[0]
-            staves.append(Staff(c, int(xs.min()), int(xs.max()), sp, float(np.mean(thicks[i : i + 5]))))
-            i += 5
         else:
-            i += 1
+            # Auto mode: prefer 5-line groups whenever a valid 5th line exists
+            if _valid_group(i, 5):
+                if _valid_group(i + 1, 5) and sum(strengths[i + 1 : i + 6]) > sum(strengths[i : i + 5]):
+                    i += 1
+                    continue
+                staves.append(_emit(i, 5))
+                i += 5
+            elif _valid_group(i, 4):
+                if _valid_group(i + 1, 5):
+                    i += 1
+                    continue
+                if _valid_group(i + 1, 4) and sum(strengths[i + 1 : i + 5]) > sum(strengths[i : i + 4]):
+                    i += 1
+                    continue
+                staves.append(_emit(i, 4))
+                i += 4
+            else:
+                i += 1
     for k, s in enumerate(staves):
         s.index = s.uid = k
     return staves, line_mask

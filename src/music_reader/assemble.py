@@ -23,6 +23,19 @@ from .ir import (
 
 _ALTER = {"#": 1, "b": -1, "n": 0}
 
+CLEF_BASE: dict[str, int] = {
+    "treble": BASE_TREBLE,
+    "bass": BASE_BASS,
+    "c1": 28,  # C4 on line 1 (pos 0)
+    "c2": 26,  # C4 on line 2 (pos 2)
+    "c3": 24,  # C4 on line 3 (pos 4)
+    "c4": 22,  # C4 on line 4 (pos 6)
+    "f1": 24,  # F3 on line 1 (pos 0)
+    "f2": 22,  # F3 on line 2 (pos 2)
+    "f3": 20,  # F3 on line 3 (pos 4)
+    "f4": 18,  # F3 on line 4 (pos 6)
+}
+
 
 def infer_meter(measures: list[Measure]) -> Optional[Meter]:
     full = [m.duration for m in measures if m.events]
@@ -106,8 +119,8 @@ def build_voice(
     for res, page, system in selected:
         if active_clef is None:
             active_clef = res.clef
-            if active_clef == "bass":
-                measure.clef = "bass"
+            if active_clef != "treble":
+                measure.clef = active_clef
         elif res.clef != active_clef:
             active_clef = res.clef
             measure.clef = active_clef
@@ -126,8 +139,12 @@ def build_voice(
                     active_clef = it.clef
                     measure.clef = it.clef
                 continue
-            base = BASE_BASS if active_clef == "bass" else BASE_TREBLE
+            base = CLEF_BASE.get(active_clef, BASE_TREBLE)
             if it.kind == "bar":
+                if it.bar_kind in ("minima", "minor"):
+                    continue
+                if it.bar_kind in ("major", "finalis"):
+                    measure.divisio = it.bar_kind
                 if it.bar_kind in (":|", ":|:"):
                     measure.repeat_end = True
                 if it.da_capo:

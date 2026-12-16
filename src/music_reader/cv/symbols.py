@@ -1241,11 +1241,12 @@ def _staff_pos(staff: Staff, h: Head, ledgers, res: StaffResult):
     sp = staff.spacing
     pos_f = staff.position(h.cy)
     pos = int(round(pos_f))
-    if pos < -1 or pos > 9:  # outside the staff: needs ledger lines (rejects lyrics / text)
+    max_pos = 2 * (len(staff.lines) - 1) + 1
+    if pos < -1 or pos > max_pos:  # outside the staff: needs ledger lines (rejects lyrics / text)
         need = pos if pos % 2 == 0 else (pos + 1 if pos < 0 else pos - 1)
         ok = all(
             any(abs(l.y - staff.y_of(p)) <= 0.35 * sp and l.x0 - 0.6 * sp <= h.cx <= l.x1 + 0.6 * sp and l.staff == staff.uid for l in ledgers)
-            for p in (range(-2, need - 1, -2) if pos < 0 else range(10, need + 1, 2))
+            for p in (range(-2, need - 1, -2) if pos < 0 else range(max_pos + 1, need + 1, 2))
         )
         if not ok:
             _mark(res, "rejected", (h.x0, h.y0, h.x1, h.y1), "no ledger", 0.0)

@@ -50,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verse", type=int, default=1, help="1-based verse number to align from --lyrics (default: 1)")
     p.add_argument("--backend", default="classical", choices=sorted(BACKENDS))
     p.add_argument("--camera", action="store_true", help="enable camera-photo preprocessing (wide tilt, perspective, shadow removal)")
+    p.add_argument("--notation", choices=["auto", "modern", "chant"], default="auto",
+                   help="notation style: auto (default), modern, or chant")
     p.add_argument("--strict", action="store_true", help="exit with status 2 if any error-level diagnostic remains")
     p.add_argument("--version", action="version", version=f"music-reader {__version__}")
     return p
@@ -73,7 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     lyrics_text = Path(args.lyrics).read_text(encoding="utf-8") if args.lyrics else None
     opts = RecognitionOptions(staff=args.staff, meter=args.meter, key=args.key, title=args.title or Path(args.input[0]).stem,
                               dpi=args.dpi, pages=_pages(args.pages), voice=args.voice,
-                              lyrics_text=lyrics_text, lyrics_verse=args.verse, camera=args.camera)
+                              lyrics_text=lyrics_text, lyrics_verse=args.verse, camera=args.camera,
+                              notation=args.notation)
     result = get_backend(args.backend).recognize(doc, opts)
     text = export(result.score, fmt, title=opts.title)
     if args.output:
