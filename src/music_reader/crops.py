@@ -24,7 +24,8 @@ def write_crops(result: RecognitionResult, doc: Document, directory: str | Path,
     for dbg in result.pages:
         scale = 1.0
         img = dbg.image
-        if dpi and doc.path.suffix.lower() == ".pdf" and abs(dpi - dbg.dpi) > 1:
+        src_path = doc.page_source(dbg.page - 1)[0] if hasattr(doc, "page_source") else doc.path
+        if dpi and src_path.suffix.lower() == ".pdf" and abs(dpi - dbg.dpi) > 1:
             img, _ = doc.render(dbg.page - 1, dpi)
             if abs(dbg.skew_degrees) >= 0.15:
                 img = rotate(img, dbg.skew_degrees, border=255)

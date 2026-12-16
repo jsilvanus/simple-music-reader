@@ -29,7 +29,7 @@ def _pages(text: str | None):
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="music-reader", description="Extract a melody from a sheet-music PDF.")
-    p.add_argument("input", nargs="?", help="PDF (or PNG/JPG) file")
+    p.add_argument("input", nargs="*", help="PDF or image file(s) (multiple inputs are combined in order)")
     p.add_argument("--ui", action="store_true", help="launch the local PDF-drop and correction web UI")
     p.add_argument("--port", type=int, default=8765, help="port for --ui (default: 8765)")
     p.add_argument("-o", "--output", help="output file (default: standard output)")
@@ -69,9 +69,9 @@ def main(argv: list[str] | None = None) -> int:
         ext = Path(args.output).suffix.lstrip(".").lower()
         fmt = next((n for n, e in EXTENSIONS.items() if e == ext), None)
     fmt = fmt or "abc"
-    doc = Document(args.input)
+    doc = Document(args.input[0] if len(args.input) == 1 else args.input)
     lyrics_text = Path(args.lyrics).read_text(encoding="utf-8") if args.lyrics else None
-    opts = RecognitionOptions(staff=args.staff, meter=args.meter, key=args.key, title=args.title or Path(args.input).stem,
+    opts = RecognitionOptions(staff=args.staff, meter=args.meter, key=args.key, title=args.title or Path(args.input[0]).stem,
                               dpi=args.dpi, pages=_pages(args.pages), voice=args.voice,
                               lyrics_text=lyrics_text, lyrics_verse=args.verse, camera=args.camera)
     result = get_backend(args.backend).recognize(doc, opts)

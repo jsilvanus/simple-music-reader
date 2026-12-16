@@ -156,80 +156,158 @@ class ClassicalBackend:
         return result
 
     # ------------------------------------------------------------------------------
+    def _preprocess_single(self, raw_gray: np.ndarray, analysis_kind: str, used_camera: bool):
+        """Deskew/camera-preprocess a single page (or split half) and detect its staves."""
+        if used_camera:
+            gray, bw, skew = cvcamera.preprocess_camera(raw_gray)
+            staves, line_mask = cvstaff.detect_staves(bw)
+            return gray, bw, skew, staves, line_mask, True
+        bw0 = cvstaff.binarize(raw_gray)
+        skew = cvstaff.estimate_skew(bw0)
+        gray = cvstaff.rotate(raw_gray, skew, border=255) if abs(skew) >= 0.15 else raw_gray
+        bw = cvstaff.binarize(gray)
+        staves, line_mask = cvstaff.detect_staves(bw)
+        if (analysis_kind == "image" and (not staves or abs(skew) >= 2.8)) or (
+            not staves and abs(skew) >= 2.8
+        ):
+            cam_gray, cam_bw, cam_skew = cvcamera.preprocess_camera(raw_gray)
+            cam_staves, cam_mask = cvstaff.detect_staves(cam_bw)
+            if cam_staves:
+                return cam_gray, cam_bw, cam_skew, cam_staves, cam_mask, True
+        return gray, bw, skew, staves, line_mask, False
+
+    def _prepare_spread_or_page(self, raw_gray: np.ndarray, analysis_kind: str, used_camera: bool):
+        """Preprocess ``raw_gray`` and split into left/right halves if it is a 2-page spread."""
+        if used_camera:
+            quad = cvcamera.detect_page_quad(raw_gray)
+            base_gray = cvcamera.warp_page_quad(raw_gray, quad) if quad is not None else raw_gray
+            base_gray = cvcamera.normalize_illumination(base_gray)
+            bw0 = cvcamera.binarize_camera(base_gray, normalize=False)
+            skew = cvcamera.estimate_skew_wide(bw0, max_deg=20.0, step=0.1)
+            if abs(skew) >= 0.15:
+                base_gray = cvstaff.rotate(base_gray, skew, border=255)
+            base_bw = cvcamera.binarize_camera(base_gray, normalize=False)
+        else:
+            bw0 = cvstaff.binarize(raw_gray)
+            skew = cvstaff.estimate_skew(bw0)
+            base_gray = cvstaff.rotate(raw_gray, skew, border=255) if abs(skew) >= 0.15 else raw_gray
+            base_bw = cvstaff.binarize(base_gray)
+
+        halves = cvcamera.split_two_page_spread(base_gray, base_bw)
+        if len(halves) == 1:
+            gray, bw, skew, staves, line_mask, used_camera = self._preprocess_single(
+                raw_gray, analysis_kind, used_camera
+            )
+            return gray, skew, [(0, gray, bw, staves, line_mask)], used_camera
+
+        processed = []
+        for x_off, half_gray in halves:
+            h_gray, h_bw, _h_skew, h_staves, h_mask, h_cam = self._preprocess_single(
+                half_gray, analysis_kind, used_camera
+            )
+            used_camera |= h_cam
+            processed.append((x_off, h_gray, h_bw, h_staves, h_mask))
+        full_gray = np.full(base_gray.shape, 255, dtype=np.uint8)
+        for x_off, h_gray, _bw, _st, _lm in processed:
+            hh, hw = h_gray.shape[:2]
+            full_gray[:hh, x_off : x_off + hw] = h_gray
+        return full_gray, skew, processed, used_camera
+
     def _page(self, doc: Document, pno: int, options: RecognitionOptions, score: Score):
         analysis = doc.analyze(pno - 1)
         dpi = options.dpi or 150.0
-        gray, dpi = doc.render(pno - 1, dpi)
+        raw_gray, dpi = doc.render(pno - 1, dpi)
         used_camera = options.camera
-        if used_camera:
-            gray, bw, skew = cvcamera.preprocess_camera(gray)
-            staves, line_mask = cvstaff.detect_staves(bw)
-        else:
-            bw0 = cvstaff.binarize(gray)
-            skew = cvstaff.estimate_skew(bw0)
-            if abs(skew) >= 0.15:
-                gray = cvstaff.rotate(gray, skew, border=255)
-            bw = cvstaff.binarize(gray)
-            staves, line_mask = cvstaff.detect_staves(bw)
-            if (analysis.kind == "image" and (not staves or abs(skew) >= 2.8)) or (
-                not staves and abs(skew) >= 2.8
-            ):
-                raw_gray, _ = doc.render(pno - 1, dpi)
-                cam_gray, cam_bw, cam_skew = cvcamera.preprocess_camera(raw_gray)
-                cam_staves, cam_mask = cvstaff.detect_staves(cam_bw)
-                if cam_staves:
-                    gray, bw, skew = cam_gray, cam_bw, cam_skew
-                    staves, line_mask = cam_staves, cam_mask
-                    used_camera = True
-        if staves and analysis.kind != "image" and not options.dpi:
-            sp = float(np.median([s.spacing for s in staves]))
+        gray, skew, regions, used_camera = self._prepare_spread_or_page(raw_gray, analysis.kind, used_camera)
+
+        all_staves = [s for _, _, _, st, _ in regions for s in st]
+        if all_staves and analysis.kind != "image" and not options.dpi:
+            sp = float(np.median([s.spacing for s in all_staves]))
             if sp < 0.7 * TARGET_SPACING or sp > 1.6 * TARGET_SPACING:
                 dpi = float(min(600.0, max(72.0, dpi * TARGET_SPACING / sp)))
-                gray, dpi = doc.render(pno - 1, dpi)
-                if used_camera:
-                    gray, bw, skew = cvcamera.preprocess_camera(gray)
-                else:
-                    if abs(skew) >= 0.15:
-                        gray = cvstaff.rotate(gray, skew, border=255)
-                    bw = cvstaff.binarize(gray)
-                staves, line_mask = cvstaff.detect_staves(bw)
+                raw_gray, dpi = doc.render(pno - 1, dpi)
+                gray, skew, regions, used_camera = self._prepare_spread_or_page(
+                    raw_gray, analysis.kind, used_camera
+                )
+                all_staves = [s for _, _, _, st, _ in regions for s in st]
+
         info = PageInfo(pno, analysis.kind, gray.shape[1], gray.shape[0], dpi, music_fonts=analysis.music_fonts,
                         skew_degrees=skew)
-        dbg = PageDebug(pno, gray, staves, skew_degrees=skew, dpi=dpi)
-        if not staves:
+        dbg = PageDebug(pno, gray, [], skew_degrees=skew, dpi=dpi)
+        if not all_staves:
             score.diagnostics.append(Diagnostic("NO_STAVES", "warning", "no five-line staves found on this page", Source(pno)))
             return info, dbg, [], []
-        sp_med = float(np.median([s.spacing for s in staves]))
-        if sp_med < 8:
-            score.diagnostics.append(Diagnostic("LOW_RESOLUTION", "warning",
-                f"staff spacing is only {sp_med:.1f} px; recognition will be unreliable (try a higher --dpi)", Source(pno)))
-        groups = cvstaff.group_systems(staves, bw)
-        for a, b in zip(staves, staves[1:]):
-            if a.system != b.system and (b.top - a.bottom) < 9 * a.spacing:
-                score.diagnostics.append(Diagnostic("POSSIBLY_UNGROUPED_STAVES", "warning",
-                    "two staves are close together but not joined by a system line; they are treated as separate systems",
-                    Source(pno, None, b.system)))
-        residual = cvstaff.remove_staff_lines(bw, staves, line_mask)
-        residual, ledgers = cvstaff.remove_ledger_lines(residual, staves)
-        comps = cvsym.extract_components(residual, sp_med)
-        by_staff = _assign(comps, staves)
-        beams = cvsym.find_beams(residual, sp_med)
-        half_holes: list[cvsym.Head] = []
-        holes = cvsym.find_holes(cv2.bitwise_and(bw, cv2.bitwise_not(beams)), sp_med, half_out=half_holes)
-        holes.extend(half_holes)
+
         systems = []
         lyric_densities: list[list[float]] = []
-        for si, group in enumerate(groups):
-            results = []
-            for s in group:
-                r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
-                results.append(r)
-            systems.append(results)
-            lyric_densities.append(_lyric_ink_densities(bw, groups, si))
-            info.systems.append(SystemInfo(si, [StaffInfo(s.index, s.lines, s.x0, s.x1, s.spacing, r.clef, r.clef_confirmed)
-                                               for s, r in zip(group, results)]))
-        dbg.system_boxes = _system_boxes(groups, gray.shape, bw)
+        uid_counter = 0
+        for x_off, r_gray, r_bw, r_staves, r_mask in regions:
+            if not r_staves:
+                continue
+            sp_med = float(np.median([s.spacing for s in r_staves]))
+            if sp_med < 8:
+                score.diagnostics.append(Diagnostic("LOW_RESOLUTION", "warning",
+                    f"staff spacing is only {sp_med:.1f} px; recognition will be unreliable (try a higher --dpi)", Source(pno)))
+            groups = cvstaff.group_systems(r_staves, r_bw)
+            for a, b in zip(r_staves, r_staves[1:]):
+                if a.system != b.system and (b.top - a.bottom) < 9 * a.spacing:
+                    score.diagnostics.append(Diagnostic("POSSIBLY_UNGROUPED_STAVES", "warning",
+                        "two staves are close together but not joined by a system line; they are treated as separate systems",
+                        Source(pno, None, len(systems) + b.system)))
+            residual = cvstaff.remove_staff_lines(r_bw, r_staves, r_mask)
+            residual, ledgers = cvstaff.remove_ledger_lines(residual, r_staves)
+            comps = cvsym.extract_components(residual, sp_med)
+            by_staff = _assign(comps, r_staves)
+            beams = cvsym.find_beams(residual, sp_med)
+            half_holes: list[cvsym.Head] = []
+            holes = cvsym.find_holes(cv2.bitwise_and(r_bw, cv2.bitwise_not(beams)), sp_med, half_out=half_holes)
+            holes.extend(half_holes)
+            r_boxes = _system_boxes(groups, r_gray.shape, r_bw)
+            for local_si, group in enumerate(groups):
+                si = len(systems)
+                results = []
+                for s in group:
+                    r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
+                    if x_off:
+                        _offset_staff_result(r, x_off)
+                    s.system = si
+                    s.uid = uid_counter
+                    uid_counter += 1
+                    results.append(r)
+                    dbg.staves.append(s)
+                systems.append(results)
+                lyric_densities.append(_lyric_ink_densities(r_bw, groups, local_si))
+                info.systems.append(SystemInfo(si, [StaffInfo(s.index, s.lines, s.x0, s.x1, s.spacing, r.clef, r.clef_confirmed)
+                                                   for s, r in zip(group, results)]))
+            for bx0, by0, bx1, by1 in r_boxes:
+                dbg.system_boxes.append((bx0 + x_off, by0, bx1 + x_off, by1))
         return info, dbg, systems, lyric_densities
+
+
+def _offset_bbox(bbox: tuple | None, x_off: int) -> tuple | None:
+    if bbox is None:
+        return None
+    return (bbox[0] + x_off, bbox[1], bbox[2] + x_off, bbox[3])
+
+
+def _offset_item(it: cvsym.Item, x_off: int) -> None:
+    it.x += x_off
+    it.bbox = _offset_bbox(it.bbox, x_off)
+    for g in it.graces:
+        _offset_item(g, x_off)
+
+
+def _offset_staff_result(res: cvsym.StaffResult, x_off: int) -> None:
+    res.staff.x0 += x_off
+    res.staff.x1 += x_off
+    for it in res.items:
+        _offset_item(it, x_off)
+    for m in res.marks:
+        if m.get("bbox") is not None:
+            m["bbox"] = _offset_bbox(m["bbox"], x_off)
+    for d in res.diagnostics:
+        if d.source and d.source.bbox is not None:
+            d.source.bbox = _offset_bbox(d.source.bbox, x_off)
 
 
 # Vertical limits of a system crop, in staff spacings beyond the outer staff lines: room for ledger-line notes and

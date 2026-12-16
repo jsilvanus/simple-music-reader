@@ -361,3 +361,111 @@ def preprocess_camera(
             bw = binarize_camera(gray_norm, normalize=False)
 
     return gray_norm, bw, skew
+
+
+def detect_spread_gutter(gray: np.ndarray, bw: np.ndarray | None = None) -> tuple[int, int, bool] | None:
+    """Detect a center vertical gutter splitting a 2-page book spread.
+
+    Returns ``(gx0, gx1, has_dark_gutter)`` in ``gray`` x-coordinates where ``[:, :gx0]``
+    is the left page and ``[:, gx1:]`` is the right page, or ``None`` for a single page.
+    """
+    h, w = gray.shape[:2]
+    if h < 32 or w < 32 or w <= 1.05 * h:
+        return None
+
+    x_lo = int(round(0.40 * w))
+    x_hi = int(round(0.60 * w))
+    if x_hi <= x_lo + 4:
+        return None
+
+    # 1. Check for a dark center gutter shadow / crease line in [0.40*w, 0.60*w].
+    y_lo, y_hi = int(round(0.05 * h)), int(round(0.95 * h))
+    paper = float(np.percentile(gray[y_lo:y_hi, :], 80))
+    dark_thresh = min(200.0, paper - 35.0)
+    dark_frac = (gray[y_lo:y_hi, x_lo:x_hi] < dark_thresh).mean(axis=0)
+    dark_cols = np.nonzero(dark_frac >= 0.50)[0]
+    if len(dark_cols) > 0:
+        runs: list[tuple[int, int]] = []
+        r0 = r1 = int(dark_cols[0])
+        for c in dark_cols[1:]:
+            ci = int(c)
+            if ci <= r1 + 2:
+                r1 = ci
+            else:
+                runs.append((r0, r1))
+                r0 = r1 = ci
+        runs.append((r0, r1))
+        best_r0, best_r1 = max(runs, key=lambda r: float(dark_frac[r[0] : r[1] + 1].sum()))
+        gx0 = x_lo + best_r0
+        gx1 = x_lo + best_r1
+
+        # Expand outward slightly to strip soft spine-shadow aprons.
+        apron_thresh = min(220.0, paper - 20.0)
+        max_expand = max(4, int(round(0.03 * w)))
+        left_lim = max(x_lo // 2, gx0 - max_expand)
+        right_lim = min(w - 1 - (w - x_hi) // 2, gx1 + max_expand)
+        while gx0 > left_lim and (gray[y_lo:y_hi, gx0 - 1] < apron_thresh).mean() >= 0.25:
+            gx0 -= 1
+        while gx1 < right_lim and (gray[y_lo:y_hi, gx1 + 1] < apron_thresh).mean() >= 0.25:
+            gx1 += 1
+        return gx0, gx1 + 1, True
+
+    # 2. Flat 2-page spread without a dark center line: require landscape aspect ratio
+    #    and a clean vertical whitespace gap between left and right staff columns.
+    if w <= 1.15 * h:
+        return None
+
+    if bw is None:
+        bw = cvstaff.binarize(gray)
+    klen = max(15, int(0.04 * w))
+    hmask = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (klen, 1)))
+    no_staff = hmask[:, x_lo:x_hi].sum(axis=0) == 0
+    yb0, yb1 = int(round(0.08 * h)), int(round(0.92 * h))
+    low_ink = (bw[yb0:yb1, x_lo:x_hi] > 0).mean(axis=0) < 0.015
+    gutter_mask = no_staff & low_ink
+
+    best_len = 0
+    best_span: tuple[int, int] | None = None
+    cur_start: int | None = None
+    for i, ok in enumerate(gutter_mask):
+        if ok:
+            if cur_start is None:
+                cur_start = i
+        else:
+            if cur_start is not None:
+                if i - cur_start > best_len:
+                    best_len = i - cur_start
+                    best_span = (cur_start, i)
+                cur_start = None
+    if cur_start is not None and len(gutter_mask) - cur_start > best_len:
+        best_len = len(gutter_mask) - cur_start
+        best_span = (cur_start, len(gutter_mask))
+
+    min_gap = max(8, int(round(0.012 * w)))
+    if best_span is None or best_len < min_gap:
+        return None
+
+    mid = x_lo + (best_span[0] + best_span[1]) // 2
+    left_h = float(hmask[:, :mid].sum())
+    right_h = float(hmask[:, mid:].sum())
+    if left_h <= 0 or right_h <= 0 or min(left_h, right_h) < 0.08 * max(left_h, right_h):
+        return None
+    return mid, mid, False
+
+
+def split_two_page_spread(gray: np.ndarray, bw: np.ndarray | None = None) -> list[tuple[int, np.ndarray]]:
+    """Split a 2-page spread into ``[(x_offset, half_gray), ...]`` in reading order (left, right).
+
+    Returns ``[(0, gray)]`` when ``gray`` is a single page. Strips any detected dark
+    center gutter band and normalizes illumination on both halves to remove spine shadow.
+    """
+    gutter = detect_spread_gutter(gray, bw)
+    if gutter is None:
+        return [(0, gray)]
+    gx0, gx1, has_dark = gutter
+    left = gray[:, :gx0].copy()
+    right = gray[:, gx1:].copy()
+    if has_dark:
+        left = normalize_illumination(left)
+        right = normalize_illumination(right)
+    return [(0, left), (gx1, right)]
