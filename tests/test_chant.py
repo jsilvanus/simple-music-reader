@@ -366,3 +366,151 @@ def test_classical_backend_auto_detects_chant_png(tmp_path: Path):
     assert all(d.code != "NO_METER" for d in score.diagnostics)
     assert score.melody is not None
     assert [str(e.pitch) for e in score.melody.events()] == ["C4", "A3"]
+
+
+def test_split_fa_clef_with_descending_stem():
+    sp = 16
+    img = _blank_page(w=400, h=200)
+    lines = _draw_staff(img, x0=30, x1=370, n_lines=4, sp=sp)
+    # f3 clef: square on line 3 (lines[1]) with descending stem + two squares on the right
+    y3 = int(round(lines[1]))
+    _draw_punctum(img, 70, y3, sp=sp)
+    cv2.line(img, (75, y3), (75, y3 + 2 * sp), 0, 2)
+    r_dot = max(3, int(round(0.22 * sp)))
+    cv2.rectangle(img, (90 - r_dot, y3 - sp // 2 - r_dot), (90 + r_dot, y3 - sp // 2 + r_dot), 0, -1)
+    cv2.rectangle(img, (90 - r_dot, y3 + sp // 2 - r_dot), (90 + r_dot, y3 + sp // 2 + r_dot), 0, -1)
+    staves, res, ledgers = _prep_staff(img)
+    comps = cvsym.extract_components(res, staves[0].spacing)
+    sr = cvchant.analyze_chant_staff(staves[0], comps, ledgers, 1, 0)
+    assert sr.clef == "f3"
+    assert sr.clef_confirmed is True
+
+
+def test_porrectus_and_liquescent_heads():
+    sp = 16.0
+    # 1. Porrectus: thick diagonal descending band + ascending stem to final note
+    m = np.zeros((32, 36), dtype=bool)
+    for x in range(22):
+        y = int(round(4 + 0.65 * x))
+        m[y : y + 7, x] = True
+    m[6:25, 22:25] = True  # ascending vertical connector
+    m[4:13, 24:34] = True  # final square head
+    comp_p = cvsym.Comp(1, 100, 50, 136, 82, int(m.sum()), m)
+    heads_p = cvchant.find_chant_heads(comp_p, sp)
+    assert len(heads_p) == 3
+    assert [kind for _, kind in heads_p] == ["porrectus", "porrectus", "porrectus"]
+    assert heads_p[0][0].cy < heads_p[1][0].cy and heads_p[2][0].cy < heads_p[1][0].cy
+
+    # 2. Liquescent ("niekku") smaller square notehead (~0.38 * sp)
+    ml = np.ones((6, 6), dtype=bool)
+    comp_l = cvsym.Comp(2, 160, 60, 166, 66, 36, ml)
+    heads_l = cvchant.find_chant_heads(comp_l, sp)
+    assert len(heads_l) == 1
+
+
+def test_divisio_rejects_psalm_tone_bracket():
+    from types import SimpleNamespace as NS
+
+    sp = 16.0
+    staff = NS(spacing=sp, top=70.0, bottom=118.0, height=48.0, lines=[70.0, 86.0, 102.0, 118.0])
+    # Left bracket '[': 2px vertical spine + 6px top/bottom horizontal serifs
+    m = np.zeros((48, 6), dtype=bool)
+    m[:, 0:2] = True
+    m[0:2, 0:6] = True
+    m[46:48, 0:6] = True
+    bracket = cvsym.Comp(1, 100, 70, 106, 118, int(m.sum()), m)
+    assert cvchant.classify_divisio(bracket, staff, sp) is None
+
+
+def test_psalm_tone_hollow_reciting_tone_and_custos(tmp_path: Path):
+    sp = 16
+    img = _blank_page(w=600, h=220)
+    lines = _draw_staff(img, x0=40, x1=560, n_lines=4, sp=sp)
+    _draw_c_clef(img, 65, lines[0], sp=sp)
+    # Filled punctum on lines[1] (A3)
+    _draw_punctum(img, 140, lines[1], sp=sp)
+    # Hollow square reciting tone (tenor) in space between lines[0] and lines[1] (B3)
+    y_b3 = int(round((lines[0] + lines[1]) / 2))
+    cv2.rectangle(img, (210, y_b3 - 6), (226, y_b3 + 6), 0, 2)
+    # Another filled punctum on lines[0] (C4)
+    _draw_punctum(img, 300, lines[0], sp=sp)
+    # Trailing custos at right end of staff (no finalis)
+    _draw_punctum(img, 548, lines[1], sp=sp)
+    cv2.line(img, (554, int(round(lines[1]))), (554, int(round(lines[1] + 1.1 * sp))), 0, 2)
+
+    png_path = tmp_path / "psalm_tone.png"
+    cv2.imwrite(str(png_path), img)
+    result = ClassicalBackend().recognize(Document(png_path), RecognitionOptions(notation="chant"))
+    notes = [e for e in result.score.melody.events() if e.kind == "note"]
+    assert [str(n.pitch) for n in notes] == ["A3", "B3", "C4"]
+    assert notes[1].duration == Fraction(1, 4)  # hollow reciting tone gets CHANT_MORA
+
+
+def test_touching_climacus_diamonds_and_parenthesized_minima():
+    from types import SimpleNamespace as NS
+
+    sp = 16.0
+    # 1. Two touching descending diamond heads (climacus)
+    img = np.full((60, 60), 255, dtype=np.uint8)
+    _draw_diamond(img, 20, 20, sp=sp)
+    _draw_diamond(img, 31, 31, sp=sp)
+    bw = img < 128
+    comp = cvsym.Comp(1, 100, 70, 160, 130, int(bw.sum()), bw)
+    heads = cvchant.find_chant_heads(comp, sp)
+    assert len(heads) == 2
+    assert heads[0][0].cy < heads[1][0].cy
+
+    # 2. Curved parenthesis '(' beside a minima barline is not classified as minima
+    staff = NS(spacing=sp, top=70.0, bottom=118.0, height=48.0, lines=[70.0, 86.0, 102.0, 118.0])
+    pm = np.zeros((16, 5), dtype=bool)
+    pm[0:2, 3:5] = True
+    pm[2:4, 1:3] = True
+    pm[4:12, 0:2] = True
+    pm[12:14, 1:3] = True
+    pm[14:16, 3:5] = True
+    paren = cvsym.Comp(2, 100, 62, 105, 78, int(pm.sum()), pm)
+    assert cvchant.classify_divisio(paren, staff, sp) is None
+
+
+def test_detect_staves_chant_handles_segmented_staff_lines():
+    img = _blank_page(w=1200, h=200)
+    lines = _draw_staff(img, x0=200, x1=950, n_lines=4, sp=16)
+    # Break staff lines with 2px whiteout gaps every 110px (< 0.12 * w = 144px)
+    for gx in range(300, 900, 110):
+        img[:, gx : gx + 2] = 255
+    bw = cvstaff.binarize(img)
+    staves, _ = cvstaff.detect_staves(bw, line_count=4)
+    assert len(staves) == 1
+    assert len(staves[0].lines) == 4
+
+
+def test_chant_small_square_punctum_not_eaten_as_mora_dot_and_virga_not_flat():
+    img = _blank_page(w=600, h=200)
+    lines = _draw_staff(img, x0=60, x1=540, n_lines=4, sp=16)
+    _draw_c_clef(img, 80, lines[0], sp=16)
+    # Small square punctum (~0.50 sp, area/sp^2 ~ 0.25 > 0.18) on A3 (lines[1])
+    cv2.rectangle(img, (150, int(lines[1]) - 4), (158, int(lines[1]) + 4), 0, -1)
+    # Solid-headed stem-up virga on C4 (lines[0]) that might resemble a flat's silhouette
+    cv2.rectangle(img, (220, int(lines[0]) + 10), (228, int(lines[0]) + 18), 0, -1)
+    cv2.line(img, (221, int(lines[0]) - 10), (221, int(lines[0]) + 16), 0, 2)
+
+    staves, res, ledgers = _prep_staff(img)
+    comps = cvsym.extract_components(res, staves[0].spacing)
+    sr = cvchant.analyze_chant_staff(staves[0], comps, ledgers, 1, 0)
+    notes = [it for it in sr.items if it.kind == "note"]
+    assert len(notes) == 2
+    assert not any(it.accidental == "b" for it in notes)
+
+
+def test_try_split_fa_clef_rejects_wide_punctum_plus_neume():
+    from types import SimpleNamespace as NS
+
+    sp = 16.0
+    staff = NS(spacing=sp, top=70.0, bottom=118.0, height=48.0, lines=[70.0, 86.0, 102.0, 118.0])
+    c0 = cvsym.Comp(1, 300, 82, 308, 90, 64, np.ones((8, 8), bool))
+    # Wide 2-note neume (w = 0.9*sp > 0.75*sp) with top/bottom blobs
+    m1 = np.zeros((24, 15), dtype=bool)
+    m1[0:8, :] = True
+    m1[16:24, :] = True
+    c1 = cvsym.Comp(2, 314, 78, 329, 102, int(m1.sum()), m1)
+    assert cvchant._try_split_fa_clef([c0, c1], 0, staff, sp) is None

@@ -93,7 +93,7 @@ def _drop_beams(line_mask: np.ndarray) -> np.ndarray:
 def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[Staff], np.ndarray]:
     """Find 5-line or 4-line staves. Returns (staves sorted top to bottom, staff-line mask)."""
     h, w = bw.shape
-    klen = max(30, int(0.12 * w))
+    klen = max(30, int((0.05 if line_count == 4 else 0.12) * w))
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (klen, 1))
     line_mask = _drop_beams(cv2.morphologyEx(bw, cv2.MORPH_OPEN, kernel))
     rows = line_mask.sum(axis=1, dtype=np.float64) / 255.0
@@ -121,7 +121,7 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
         if not (d.min() >= 4 and d.max() <= 1.3 * d.min() + 2 and abs(d.max() - d.min()) <= 0.25 * d.mean()):
             return False
         sn = strengths[idx : idx + n]
-        return min(sn) >= 0.45 * max(sn)
+        return min(sn) >= 0.25 * max(sn)
 
     def _emit(idx: int, n: int) -> Staff:
         c = centres[idx : idx + n]
@@ -136,6 +136,9 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
     min_lines = line_count if line_count is not None else 4
     while i + min_lines - 1 < len(centres):
         if line_count in (4, 5):
+            if line_count == 4 and _valid_group(i, 5):
+                i += 5
+                continue
             n = line_count
             if _valid_group(i, n):
                 if _valid_group(i + 1, n) and sum(strengths[i + 1 : i + 1 + n]) > sum(strengths[i : i + n]):
@@ -164,6 +167,18 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
                 i += 4
             else:
                 i += 1
+    if line_count is None and any(s.n_lines == 5 for s in staves) and any(s.n_lines == 4 for s in staves):
+        for k, s in enumerate(staves):
+            if s.n_lines != 4:
+                continue
+            sp = s.spacing
+            y_above = int(round(s.top - sp))
+            y_below = int(round(s.bottom + sp))
+            ref_strength = float(max(rows[max(0, min(h - 1, int(round(y))))] for y in s.lines))
+            if 0 <= y_above < h and rows[y_above] >= 0.45 * ref_strength:
+                staves[k] = Staff([float(y_above)] + list(s.lines), s.x0, s.x1, sp, s.thickness, n_lines=5)
+            elif 0 <= y_below < h and rows[y_below] >= 0.45 * ref_strength:
+                staves[k] = Staff(list(s.lines) + [float(y_below)], s.x0, s.x1, sp, s.thickness, n_lines=5)
     for k, s in enumerate(staves):
         s.index = s.uid = k
     return staves, line_mask
@@ -200,16 +215,17 @@ def remove_staff_lines(bw: np.ndarray, staves: list[Staff], line_mask: np.ndarra
     for s in staves:
         for yc in s.lines:
             a, b = int(np.floor(yc - s.thickness / 2 - 0.5)), int(np.ceil(yc + s.thickness / 2 + 0.5))
-            res = _erase_strip(res, bw, a, b, s.x0 - 2, s.x1 + 3)
+            res = _erase_strip(res, bw, a, b, s.x0 - 2, s.x1 + 3, thickness=s.thickness, min_beam_w=max(6, int(round(0.8 * s.spacing))))
     return res
 
 
-def _erase_strip(res: np.ndarray, orig: np.ndarray, a: int, b: int, xa: int, xb: int, tol: int = 1) -> np.ndarray:
+def _erase_strip(res: np.ndarray, orig: np.ndarray, a: int, b: int, xa: int, xb: int, tol: int = 1,
+                 thickness: float = 1.5, min_beam_w: int = 8) -> np.ndarray:
     """Erase rows a..b between columns xa..xb, except in columns where ink continues beyond the strip.
 
     A column that is only a line is exactly strip-high, so it is erased. If more than ``tol`` extra ink
-    pixels touch the strip (a stem crossing it, the cap of a hollow head, an arc lying on the line) the
-    column belongs to a symbol and is kept.
+    pixels touch the strip (a stem crossing it, the cap of a hollow head, an arc lying on the line) or
+    a wide horizontal beam lies on the line, the column belongs to a symbol and is kept.
     """
     h, w = res.shape
     a, b = max(1, a), min(h - 2, b)
@@ -222,7 +238,22 @@ def _erase_strip(res: np.ndarray, orig: np.ndarray, a: int, b: int, xa: int, xb:
         for y in rows:
             alive &= ink[y]
             extra += alive
-    erase = extra <= tol
+    y0, y1 = max(0, a - 1 - tol), min(h, b + 2 + tol)
+    cur_run = np.zeros(n, dtype=np.int32)
+    max_run = np.zeros(n, dtype=np.int32)
+    for y in range(y0, y1):
+        row = ink[y]
+        cur_run = np.where(row, cur_run + 1, 0)
+        max_run = np.maximum(max_run, cur_run)
+    beam_col = np.zeros(n, dtype=bool)
+    thick_col = max_run > max(3, int(np.ceil(thickness + 1.5)))
+    if thick_col.any():
+        d = np.diff(np.concatenate(([0], thick_col.astype(np.int8), [0])))
+        for s0, s1 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
+            if s1 - s0 >= min_beam_w:
+                beam_col[s0:s1] = True
+    very_thick = max_run > max(4, int(np.ceil(thickness + 2.5)))
+    erase = (extra <= tol) & (~beam_col) & (~very_thick)
     res[a : b + 1, xa:xb][:, erase] = 0
     return res
 

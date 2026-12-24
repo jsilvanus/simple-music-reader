@@ -76,17 +76,26 @@ def detect_chant_clef(c: Comp, staff: Staff, sp: float) -> Optional[str]:
 def _try_split_fa_clef(comps: list[Comp], idx: int, staff: Staff, sp: float) -> Optional[tuple[str, int]]:
     """Detect a Fa clef split into a left punctum/virga and a right C-clef or two dots."""
     c0 = comps[idx]
-    if not (0.4 * sp <= c0.w <= 1.2 * sp and 0.4 * sp <= c0.h <= 1.6 * sp):
+    if not (0.4 * sp <= c0.w <= 1.2 * sp and 0.4 * sp <= c0.h <= 3.0 * sp):
         return None
     if c0.y0 > staff.bottom + 0.8 * sp or c0.y1 < staff.top - 0.8 * sp:
         return None
-    # Case 1: punctum + C-clef immediately to its right
+    # When the left part has a descending stem (e.g. f3 clef), the square head sits at its top.
+    head_cy = c0.y0 + 0.45 * sp if c0.h > 1.6 * sp else c0.cy
+    # Case 1: punctum + C-clef (or two merged vertical squares) immediately to its right
     if idx + 1 < len(comps):
         c1 = comps[idx + 1]
-        if 0 <= c1.x0 - c0.x1 <= 0.7 * sp and abs(c1.cy - c0.cy) <= 0.6 * sp:
+        if 0 <= c1.x0 - c0.x1 <= 0.8 * sp and abs(c1.cy - head_cy) <= 0.6 * sp:
             clef1 = detect_chant_clef(c1, staff, sp)
             if clef1 and clef1.startswith("c"):
-                return f"f{_snap_line_number(staff, c0.cy)}", 2
+                return f"f{_snap_line_number(staff, head_cy)}", 2
+            if 0.4 * sp <= c1.w <= 0.75 * sp and 1.1 * sp <= c1.h <= 2.5 * sp:
+                h3, h6 = max(1, int(0.42 * c1.h)), min(c1.h - 1, int(0.58 * c1.h))
+                top_r = float(c1.mask[:h3, :].mean())
+                mid_r = float(c1.mask[h3:h6, :].mean()) if h6 > h3 else 0.0
+                bot_r = float(c1.mask[h6:, :].mean())
+                if top_r >= 0.25 and bot_r >= 0.25 and mid_r <= 0.15 * min(top_r, bot_r):
+                    return f"f{_snap_line_number(staff, head_cy)}", 2
     # Case 2: punctum + two vertically stacked dots/squares to its right
     if idx + 2 < len(comps):
         c1, c2 = comps[idx + 1], comps[idx + 2]
@@ -95,11 +104,11 @@ def _try_split_fa_clef(comps: list[Comp], idx: int, staff: Staff, sp: float) -> 
             and 0 <= c2.x0 - c0.x1 <= 0.8 * sp
             and abs(c1.cx - c2.cx) <= 0.5 * sp
             and abs(c1.cy - c2.cy) >= 0.7 * sp
-            and abs((c1.cy + c2.cy) / 2 - c0.cy) <= 0.6 * sp
-            and max(c1.w, c2.w) <= 0.8 * sp
-            and max(c1.h, c2.h) <= 0.8 * sp
+            and abs((c1.cy + c2.cy) / 2 - head_cy) <= 0.6 * sp
+            and max(c1.w, c2.w) <= 0.95 * sp
+            and max(c1.h, c2.h) <= 0.95 * sp
         ):
-            return f"f{_snap_line_number(staff, c0.cy)}", 3
+            return f"f{_snap_line_number(staff, head_cy)}", 3
     return None
 
 
@@ -133,6 +142,9 @@ def classify_divisio(c: Comp, staff: Staff, sp: float) -> Optional[str]:
             return "finalis"
 
     if c.w > 0.42 * sp:
+        return None
+    # Reject psalm-tone brackets ([ or ]) and curved parentheses (( or )) around minima
+    if c.w >= 0.20 * sp and c.area / max(1, c.w * c.h) < 0.65:
         return None
     max_run = max(longest_run(c.mask[:, x]) for x in range(c.w))
     if max_run < 0.75 * c.h:
@@ -192,6 +204,34 @@ def _split_podatus_blob(c: Comp, x: int, y: int, w: int, h: int, m: np.ndarray, 
     return [(bot_head, "podatus"), (top_head, "podatus")]
 
 
+def _detect_porrectus(c: Comp, sp: float) -> Optional[list[tuple[Head, str]]]:
+    """Detect a 3-note porrectus (high -> low -> high) with a thick diagonal descending stroke."""
+    if not (1.3 * sp <= c.w <= 4.0 * sp and 0.9 * sp <= c.h <= 3.5 * sp):
+        return None
+    m = c.mask
+    # Sample left, middle-valley, and right third columns for vertical ink centroids
+    x_l = max(0, min(c.w - 1, int(round(0.22 * c.w))))
+    x_m = max(0, min(c.w - 1, int(round(0.55 * c.w))))
+    x_r = max(0, min(c.w - 1, int(round(0.82 * c.w))))
+    ys_l = np.nonzero(m[:, x_l])[0]
+    ys_m = np.nonzero(m[:, x_m])[0]
+    ys_r = np.nonzero(m[:, x_r])[0]
+    if len(ys_l) < max(2, int(0.3 * sp)) or len(ys_m) < max(2, int(0.3 * sp)) or len(ys_r) < max(2, int(0.3 * sp)):
+        return None
+    yl = float(ys_l.mean())
+    ym = float(ys_m.mean())
+    yr = float(ys_r.mean())
+    # Must descend significantly from left to middle, then ascend to right
+    if ym - yl < 0.45 * sp or ym - yr < 0.40 * sp:
+        return None
+    r = 0.35 * sp
+    return [
+        (Head(c.x0 + x_l, c.y0 + yl, c.x0 + x_l - r, c.y0 + yl - r, c.x0 + x_l + r, c.y0 + yl + r, 0.85, False), "porrectus"),
+        (Head(c.x0 + x_m, c.y0 + ym, c.x0 + x_m - r, c.y0 + ym - r, c.x0 + x_m + r, c.y0 + ym + r, 0.85, False), "porrectus"),
+        (Head(c.x0 + x_r, c.y0 + yr, c.x0 + x_r - r, c.y0 + yr - r, c.x0 + x_r + r, c.y0 + yr + r, 0.85, False), "porrectus"),
+    ]
+
+
 def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
     """Extract square or diamond chant noteheads from a component using square-kernel opening."""
     if is_diamond_head(c, sp):
@@ -200,7 +240,7 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
 
     pad = 4
     m = np.pad(c.mask.astype(np.uint8) * 255, pad)
-    d = max(3, int(round(0.48 * sp)))
+    d = max(2, int(round(0.36 * sp)))
     k = cv2.getStructuringElement(cv2.MORPH_RECT, (d, d))
     opened = cv2.morphologyEx(m, cv2.MORPH_OPEN, k)
     n, lab, stats, cents = cv2.connectedComponentsWithStats(opened, connectivity=8)
@@ -212,7 +252,7 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
         if 1.45 * sp <= h <= 3.0 * sp and 0.45 * sp <= w <= 1.5 * sp and a >= 0.7 * sp * sp:
             podatus_pairs.extend(_split_podatus_blob(c, x, y, w, h, m, pad, sp))
             continue
-        if not (0.20 * sp * sp <= a <= 2.2 * sp * sp and 0.42 * sp <= w <= 1.6 * sp and 0.42 * sp <= h <= 1.5 * sp):
+        if not (0.11 * sp * sp <= a <= 2.2 * sp * sp and 0.32 * sp <= w <= 1.6 * sp and 0.32 * sp <= h <= 1.5 * sp):
             continue
         ink = float((m[lab == i] > 0).mean())
         raw_heads.append(Head(
@@ -225,6 +265,11 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
             ink,
             False,
         ))
+
+    if len(raw_heads) < 3:
+        porrectus = _detect_porrectus(c, sp)
+        if porrectus is not None:
+            return porrectus
 
     if podatus_pairs and not raw_heads:
         return podatus_pairs
@@ -252,7 +297,35 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
         raw_heads.sort(key=lambda h: (h.cx, -h.cy))
         return [(h, "neume") for h in raw_heads]
 
-    return podatus_pairs
+    if podatus_pairs:
+        return podatus_pairs
+
+    # Fallback for touching diamond heads (climacus) that erode under the square kernel
+    if c.w >= 0.9 * sp and c.h >= 0.9 * sp:
+        d_dia = max(2, int(round(0.26 * sp)))
+        k_dia = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d_dia, d_dia))
+        dia_open = cv2.morphologyEx(m, cv2.MORPH_OPEN, k_dia)
+        nd, dlab, dstats, dcents = cv2.connectedComponentsWithStats(dia_open, connectivity=8)
+        dia_heads: list[Head] = []
+        for i in range(1, nd):
+            x, y, w, h, a = (int(v) for v in dstats[i])
+            if 0.08 * sp * sp <= a <= 1.2 * sp * sp and 0.28 * sp <= w <= 1.2 * sp and 0.28 * sp <= h <= 1.2 * sp:
+                ink = float((m[dlab == i] > 0).mean())
+                dia_heads.append(Head(
+                    c.x0 + dcents[i][0] - pad,
+                    c.y0 + dcents[i][1] - pad,
+                    c.x0 + x - pad,
+                    c.y0 + y - pad,
+                    c.x0 + x + w - pad,
+                    c.y0 + y + h - pad,
+                    ink,
+                    False,
+                ))
+        if len(dia_heads) >= 2:
+            dia_heads.sort(key=lambda h: (h.cx, -h.cy))
+            return [(h, "diamond") for h in dia_heads]
+
+    return []
 
 
 def is_custos(c: Comp, staff: Staff, sp: float, after_final_divisio: bool) -> bool:
@@ -262,12 +335,13 @@ def is_custos(c: Comp, staff: Staff, sp: float, after_final_divisio: bool) -> bo
     if after_final_divisio:
         return True
     # Near the very end of the staff with a custos-like tail or small head
-    if c.cx >= staff.x1 - 2.0 * sp and (c.h >= 1.4 * sp and c.w <= 1.2 * sp):
+    if c.cx >= staff.x1 - 2.0 * sp and (c.h >= 1.15 * sp and c.w <= 1.2 * sp) and c.x1 >= staff.x1 - 1.5 * sp:
         return True
     return False
 
 
-def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: int, system: int) -> StaffResult:
+def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: int, system: int,
+                        holes: Optional[list[Head]] = None) -> StaffResult:
     """Recognize Gregorian chant clefs, neumes, accidentals, mora dots, episemata, custos, and divisiones."""
     sp = staff.spacing
     res = StaffResult(staff, clef="c4", clef_confirmed=False)
@@ -309,15 +383,25 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             if div in ("major", "finalis"):
                 last_major_x = max(last_major_x or -1e9, c.x1)
 
-    # Merge adjacent major barlines into finalis
+    # Merge adjacent major barlines into finalis, and drop minor-divisio pairs that are
+    # actually the left/right vertical walls of a hollow reciting tone.
     div_indices = sorted(divisio_map)
     merged_skip: set[int] = set()
     for a_idx, b_idx in zip(div_indices, div_indices[1:]):
         if a_idx in merged_skip:
             continue
+        ca, cb = comps[a_idx], comps[b_idx]
         if divisio_map[a_idx] == "major" and divisio_map[b_idx] == "major":
-            if comps[b_idx].x0 - comps[a_idx].x1 <= 1.2 * sp:
+            if cb.x0 - ca.x1 <= 1.2 * sp:
                 divisio_map[a_idx] = "finalis"
+                merged_skip.add(b_idx)
+        elif divisio_map[a_idx] == "minor" and divisio_map[b_idx] == "minor":
+            if (0.4 * sp <= cb.x0 - ca.x1 <= 1.3 * sp
+                    and abs(ca.y0 - cb.y0) <= 0.3 * sp and abs(ca.y1 - cb.y1) <= 0.3 * sp
+                    and holes and any(ca.x0 <= h.cx <= cb.x1 and ca.y0 - 0.3 * sp <= h.cy <= ca.y1 + 0.3 * sp for h in holes)):
+                del divisio_map[a_idx]
+                del divisio_map[b_idx]
+                merged_skip.add(a_idx)
                 merged_skip.add(b_idx)
 
     # 3. Main left-to-right pass
@@ -352,8 +436,8 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             _mark(res, "clef", c.bbox, clef_name)
             continue
 
-        # Mora dot
-        if _is_dot(c, sp):
+        # Mora dot (small round dot; do not eat larger square punctums)
+        if c.area <= 0.18 * sp * sp and _is_dot(c, sp):
             dots.append(c)
             continue
 
@@ -365,6 +449,12 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
 
         # Accidentals (flat / natural)
         acc = classify_accidental(c, sp)
+        if acc == "b":
+            # Reject a solid-headed virga/stem-up punctum mistaken for a flat (a flat has a hollow bowl).
+            bot_fill = float(c.mask[int(0.60 * c.h) :, :].mean())
+            has_hole = bool(holes and any(c.x0 - 0.2 * sp <= h.cx <= c.x1 + 0.2 * sp and c.y0 <= h.cy <= c.y1 for h in holes))
+            if not has_hole and bot_fill >= 0.65:
+                acc = None
         if acc in ("b", "n"):
             acc_pos = int(round(staff.position(c.cy)))
             if acc == "b":
@@ -415,6 +505,39 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             target.dots += 1
             target.duration = CHANT_MORA
             _mark(res, "dot", d.bbox, "mora")
+
+    # 5. Hollow square reciting tones (tenor / tuba) from enclosed white regions
+    if holes:
+        header_x1 = max((comps[i].x1 for i in header_used), default=staff.x0)
+        div_boxes = [comps[i].bbox for i in divisio_map if i not in merged_skip]
+        for h in holes:
+            if h.half:
+                continue
+            if not (staff.top - 1.5 * sp <= h.cy <= staff.bottom + 1.5 * sp):
+                continue
+            if h.cx <= header_x1 + 0.3 * sp:
+                continue
+            if any(bx0 - 0.3 * sp <= h.cx <= bx1 + 0.3 * sp for bx0, _by0, bx1, _by1 in div_boxes):
+                continue
+            if any(abs(n.x - h.cx) < 0.7 * sp and abs(n.bbox[1] + n.bbox[3] - 2 * h.cy) < 1.4 * sp for n in notes):
+                continue
+            pos_pair = _staff_pos(staff, h, ledgers, res)
+            if pos_pair is None:
+                continue
+            pos, _ = pos_pair
+            it = Item(
+                "note",
+                h.cx,
+                (int(h.x0), int(h.y0), int(h.x1), int(h.y1)),
+                0.85,
+                -1,
+                pos=pos,
+                duration=CHANT_MORA,
+                hollow=True,
+            )
+            res.items.append(it)
+            notes.append(it)
+            _mark(res, "note", it.bbox, f"tenor p={pos}")
 
     res.items.sort(key=lambda it: it.x)
     if not res.items:

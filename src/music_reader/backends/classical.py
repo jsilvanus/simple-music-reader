@@ -136,7 +136,10 @@ class ClassicalBackend:
                 matching_bars = sum(1 for m in score.voices[0].measures if m.events and m.duration == bars.measure_duration)
                 matching_printed = sum(1 for m in score.voices[0].measures if m.events and m.duration == score.meter.measure_duration)
                 total_bars = sum(1 for m in score.voices[0].measures if m.events)
-                if total_bars >= 4 and matching_bars >= 0.6 * total_bars and matching_printed <= 1:
+                if total_bars >= 4 and matching_printed <= 1 and (
+                    matching_bars >= 0.6 * total_bars
+                    or (matching_printed == 0 and matching_bars >= max(4, 0.45 * total_bars))
+                ):
                     score.diagnostics.append(Diagnostic("TIME_SIGNATURE_MISMATCH", "warning",
                         f"the printed time signature was read as {score.meter} but {matching_bars}/{total_bars} measures hold "
                         f"{bars.measure_duration} (as {bars}); corrected to {bars}"))
@@ -280,7 +283,7 @@ class ClassicalBackend:
                     is_chant = options.notation == "chant" or (options.notation == "auto" and len(s.lines) == 4)
                     if is_chant:
                         score.notation = "chant"
-                        r = cvchant.analyze_chant_staff(s, by_staff[s.uid], ledgers, pno, si)
+                        r = cvchant.analyze_chant_staff(s, by_staff[s.uid], ledgers, pno, si, holes=holes)
                     else:
                         r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
                     if x_off:

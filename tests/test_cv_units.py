@@ -368,3 +368,301 @@ def test_find_holes_merges_thin_slit_split_half_hole():
     holes = find_holes(bw, sp)
     assert len(holes) == 1
     assert abs(holes[0].cx - 30) <= 2.0
+
+
+def test_is_barline_rejects_stem_with_head_cap():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _is_barline
+
+    staff = NS(spacing=10.0, top=20.0, bottom=60.0, height=40.0)
+    # Stem (2px wide) + broken hollow-head cap at bottom (6px wide): not a barline
+    mask_stem = np.zeros((40, 6), dtype=bool)
+    mask_stem[:, 4:6] = True
+    mask_stem[34:40, 0:6] = True
+    stem_cap = Comp(1, 100, 20, 106, 60, int(mask_stem.sum()), mask_stem)
+    assert not _is_barline(stem_cap, staff)
+
+    # Thick final barline (5px wide, solid): IS a barline
+    mask_bar = np.ones((40, 5), dtype=bool)
+    thick_bar = Comp(2, 200, 20, 205, 60, int(mask_bar.sum()), mask_bar)
+    assert _is_barline(thick_bar, staff)
+
+
+def test_erase_strip_preserves_beam_on_staff_line():
+    bw = np.zeros((40, 80), dtype=np.uint8)
+    bw[20, :] = 255  # 1px staff line at y=20
+    bw[18:24, 20:50] = 255  # 6px-tall, 30px-wide beam lying on y=20
+    res = cvstaff._erase_strip(bw.copy(), bw, 18, 22, 0, 80, thickness=1.5, min_beam_w=8)
+    # Empty staff line erased, beam preserved
+    assert res[20, 5] == 0
+    assert res[18:24, 25:45].all()
+
+
+def test_analyze_staff_does_not_eat_first_note_as_time_signature():
+    import cv2
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, analyze_staff
+
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=10.0,
+        top=20.0, bottom=60.0, x0=10.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 15, 10, 35, 70, 400, np.ones((60, 20), bool))
+    # Filled quarter note right after clef: spans 3.9 sp around middle line (lines[2]=40)
+    note_img = np.zeros((39, 13), dtype=np.uint8)
+    cv2.ellipse(note_img, (5, 33), (5, 4), -20, 0, 360, 255, -1)
+    note_img[0:33, 9:11] = 255
+    mask = note_img > 0
+    first_note = Comp(1, 50, 21, 63, 60, int(mask.sum()), mask)
+    r = analyze_staff(staff, [clef, first_note], [], 1, 0, [], None, "top")
+    assert not r.time_sig_seen
+    assert any(it.kind == "note" for it in r.items)
+
+
+def test_triplet_groups_ignores_two_eighths_and_quarter_without_bracket():
+    from fractions import Fraction
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Item, StaffResult, _triplet_groups
+
+    staff = NS(spacing=10.0, top=20.0, bottom=60.0)
+    res = StaffResult(staff)
+    n1 = Item("note", 100.0, (95, 40, 105, 50), 0.9, 1, pos=2, duration=Fraction(1, 8), flags=1)
+    n2 = Item("note", 115.0, (110, 40, 120, 50), 0.9, 1, pos=2, duration=Fraction(1, 8), flags=1)
+    n3 = Item("note", 130.0, (125, 40, 135, 50), 0.9, 2, pos=2, duration=Fraction(1, 4), flags=0)
+    digit3 = Comp(9, 110, 10, 120, 22, 50, np.ones((12, 10), bool))
+    groups = _triplet_groups([n1, n2, n3], [digit3], [], 10.0, lambda c: 1, res)
+    assert groups == []
+
+
+def test_mid_clef_ignores_component_with_filled_head():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, Item, StaffResult, _detect_mid_clefs
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=10.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+    )
+    res = StaffResult(staff)
+    bar = Item("bar", 90.0, (89, 20, 91, 60), 1.0, 1, bar_kind="single")
+    # Top-heavy component right after barline that holds a filled notehead
+    m = np.zeros((30, 15), dtype=bool)
+    m[0:15, :] = True
+    m[15:30, 12:15] = True
+    note_comp = Comp(2, 100, 20, 115, 50, int(m.sum()), m)
+    comp_heads = {2: [Head(106.0, 26.0, 100.0, 21.0, 112.0, 31.0, 0.95, False)]}
+    items, used = _detect_mid_clefs([note_comp], [bar], set(), comp_heads, staff, res)
+    assert items == []
+    assert 2 not in used
+
+
+def test_analyze_staff_attaches_detached_eighth_flag():
+    import cv2
+    from fractions import Fraction
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=10.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 15, 10, 35, 70, 400, np.ones((60, 20), bool))
+    # Filled notehead at (105, 50) with stem up to y=15
+    note_img = np.zeros((40, 13), dtype=np.uint8)
+    cv2.ellipse(note_img, (5, 34), (5, 4), -20, 0, 360, 255, -1)
+    note_img[0:34, 9:11] = 255
+    note_comp = Comp(1, 100, 15, 113, 55, int((note_img > 0).sum()), note_img > 0)
+    # Detached flag right beside stem tip (x=115..120, y=18..34)
+    flag_mask = np.ones((16, 5), dtype=bool)
+    flag_comp = Comp(2, 115, 18, 120, 34, int(flag_mask.sum()), flag_mask)
+
+    r = analyze_staff(staff, [clef, note_comp, flag_comp], [], 1, 0, [], None, "top")
+    notes = [it for it in r.items if it.kind == "note"]
+    rests = [it for it in r.items if it.kind == "rest"]
+    assert len(notes) == 1
+    assert notes[0].duration == Fraction(1, 8)
+    assert notes[0].flags == 1
+    assert rests == []
+
+
+def test_is_common_time_survives_middle_line_cut():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _is_common_time
+
+    sp = 10.0
+    staff = NS(spacing=sp, lines=[20.0, 30.0, 40.0, 50.0, 60.0])
+    # C-shape (24x22) centered on lines[2]=40, with a 2px middle-line cut in its left spine
+    m = np.zeros((24, 22), dtype=bool)
+    m[0:3, 4:18] = True
+    m[21:24, 4:18] = True
+    m[2:22, 0:4] = True
+    m[11:13, 0:4] = False  # middle staff line erased through spine
+    m[2:6, 17:22] = True
+    m[18:22, 17:22] = True
+    c = Comp(1, 70, 28, 92, 52, int(m.sum()), m)
+    assert _is_common_time(c, staff)
+
+
+def test_detect_staves_recovers_beam_shifted_fifth_line():
+    bw = np.zeros((220, 400), dtype=np.uint8)
+    # Staff 0: clean 5-line staff (sp=10)
+    for k in range(5):
+        bw[30 + k * 10, 40:360] = 255
+    # Staff 1: 5-line staff (sp=10) with a thick beam touching above its top line (y=120)
+    for k in range(5):
+        bw[120 + k * 10, 40:360] = 255
+    bw[116:120, 100:260] = 255
+    staves, _ = cvstaff.detect_staves(bw)
+    assert [s.n_lines for s in staves] == [5, 5]
+
+
+def test_mid_clef_ignores_flagged_note_for_treble_clef():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, StaffResult, _detect_mid_clefs
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=10.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+    )
+    res = StaffResult(staff)
+    # Tall flagged note (4.3*sp) with central stem and a filled head in comp_heads
+    m = np.zeros((43, 24), dtype=bool)
+    m[:, 10:12] = True
+    m[32:42, 0:11] = True
+    m[0:14, 12:22] = True
+    note_comp = Comp(5, 100, 15, 124, 58, int(m.sum()), m)
+    comp_heads = {5: [Head(105.0, 52.0, 100.0, 47.0, 111.0, 57.0, 0.95, False)]}
+    items, used = _detect_mid_clefs([note_comp], [], set(), comp_heads, staff, res)
+    assert items == []
+    assert 5 not in used
+
+
+def test_analyze_staff_does_not_eat_hollow_half_note_as_time_signature():
+    import cv2
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=10.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 15, 10, 35, 70, 400, np.ones((60, 20), bool))
+    # Stem-only component of a hollow half note right after clef (spanning 3.8 sp)
+    stem_mask = np.zeros((38, 4), dtype=bool)
+    stem_mask[:, 2:4] = True
+    stem_comp = Comp(1, 50, 20, 54, 58, int(stem_mask.sum()), stem_mask)
+    hole = Head(47.0, 55.0, 42.0, 50.0, 52.0, 60.0, 0.6, True)
+    r = analyze_staff(staff, [clef, stem_comp], [], 1, 0, [hole], None, "top")
+    assert not r.time_sig_seen
+    assert any(it.kind == "note" for it in r.items)
+
+
+def test_is_common_time_recognizes_bold_c_with_narrow_right_opening():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _is_common_time
+
+    sp = 11.0
+    staff = NS(spacing=sp, lines=[10.0, 21.0, 32.0, 43.0, 54.0])
+    # Bold C (24x19) centered on lines[2]=32, with upper-right bulb + 1px residual at far right
+    m = np.zeros((24, 19), dtype=bool)
+    m[0:3, 2:17] = True
+    m[21:24, 2:17] = True
+    m[2:22, 0:5] = True
+    m[3:12, 12:18] = True   # upper-right bulb
+    m[13:20, 17:19] = True  # thin residual along far-right edge; interior 13..19, 6..14 is open
+    m[18:22, 14:18] = True
+    c = Comp(1, 72, 20, 91, 44, int(m.sum()), m)
+    assert _is_common_time(c, staff)
+
+
+def test_is_barline_rejects_sparse_wide_stem():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _is_barline
+
+    staff = NS(spacing=10.0, top=20.0, bottom=60.0, height=40.0)
+    # 5px wide sparse stem+stub (fill=0.30, max_row=3 <= 0.35*sp): not a barline
+    m = np.zeros((40, 5), dtype=bool)
+    m[:, 3:4] = True
+    m[30:40, 1:4] = True
+    c = Comp(1, 100, 20, 105, 60, int(m.sum()), m)
+    assert not _is_barline(c, staff)
+
+
+def test_detect_repeat_bars_handles_merged_thick_barline():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _detect_repeat_bars
+
+    sp = 10.0
+    staff = NS(spacing=sp, lines=[20.0, 30.0, 40.0, 50.0, 60.0], top=20.0, bottom=60.0, height=40.0)
+    merged_bar = Comp(1, 200, 20, 206, 60, 240, np.ones((40, 6), bool))
+    d1 = Comp(2, 190, 34, 193, 37, 9, np.ones((3, 3), bool))
+    d2 = Comp(3, 190, 44, 193, 47, 9, np.ones((3, 3), bool))
+    items, used = _detect_repeat_bars([merged_bar], [d1, d2], 50.0, staff)
+    assert len(items) == 1
+    assert items[0].bar_kind == ":|"
+    assert used == {2, 3}
+
+
+def test_detect_voltas_allows_barline_merged_right_drop():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Item, _detect_voltas
+
+    sp = 10.0
+    staff = NS(spacing=sp, lines=[40.0, 50.0, 60.0, 70.0, 80.0], top=40.0, bottom=80.0, height=40.0)
+    m = np.zeros((62, 100), dtype=bool)
+    m[0:2, :] = True        # top horizontal bar at y=18..20
+    m[0:15, 0:2] = True     # left vertical hook
+    m[0:62, 98:100] = True  # right vertical drop merged down to staff.bottom
+    bracket = Comp(1, 100, 18, 200, 80, int(m.sum()), m)
+    bar = Item("bar", 202.0, (200, 40, 205, 80), 1.0, 2, bar_kind=":|")
+    voltas, used = _detect_voltas([bracket], [bar], staff)
+    assert len(voltas) == 1
+    assert voltas[0][4] == 1
+    assert 1 in used
+
+
+def test_find_heads_rejects_slanted_beam_segment():
+    from music_reader.cv.symbols import Comp, find_heads
+
+    sp = 11.0
+    # 14x9 slanted beam segment (5px thick vertically, spanning 9px due to slant): not a filled notehead
+    m = np.zeros((9, 14), dtype=bool)
+    for x in range(14):
+        y0 = max(0, 4 - x // 3)
+        m[y0 : min(9, y0 + 5), x] = True
+    c = Comp(1, 100, 10, 114, 19, int(m.sum()), m)
+    assert find_heads(c, sp) == []
+
+
+def test_extract_volta_barlines_recovers_merged_repeat_bars():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _extract_volta_barlines, _detect_repeat_bars
+
+    sp = 10.0
+    staff = NS(spacing=sp, lines=[40.0, 50.0, 60.0, 70.0, 80.0], top=40.0, bottom=80.0, height=40.0)
+    # 1. volta bracket (x=100..200) whose right drop (x=198..200) is the thin barline
+    m1 = np.zeros((62, 100), dtype=bool)
+    m1[0:2, :] = True
+    m1[0:15, 0:2] = True
+    m1[0:62, 98:100] = True
+    b1 = Comp(1, 100, 18, 200, 80, int(m1.sum()), m1)
+    # 2. volta bracket (x=203..310) whose left drop (x=203..207) is the thick barline
+    m2 = np.zeros((62, 107), dtype=bool)
+    m2[0:2, :] = True
+    m2[0:62, 0:4] = True
+    b2 = Comp(2, 203, 18, 310, 80, int(m2.sum()), m2)
+    d1 = Comp(3, 190, 54, 193, 57, 9, np.ones((3, 3), bool))
+    d2 = Comp(4, 190, 64, 193, 67, 9, np.ones((3, 3), bool))
+
+    recovered = _extract_volta_barlines([b1, b2], staff)
+    assert len(recovered) == 2
+    items, used = _detect_repeat_bars(recovered, [d1, d2], 50.0, staff)
+    assert len(items) == 1
+    assert items[0].bar_kind == ":|"
+    assert used == {3, 4}

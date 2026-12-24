@@ -109,6 +109,8 @@ def find_heads(c: Comp, sp: float) -> list[Head]:
         if not _head_like_orientation(region):
             continue  # e.g. a steep flag stroke
         ink = float((m[lab == i] > 0).mean())
+        if ink >= 0.8 and h < 0.90 * sp and int((m[y : y + h, x : x + w] > 0).sum(axis=0).max()) < 0.72 * sp:
+            continue  # slanted beam segment mistaken for a small filled head
         heads.append(Head(c.x0 + cents[i][0] - pad, c.y0 + cents[i][1] - pad, c.x0 + x - pad, c.y0 + y - pad,
                           c.x0 + x + w - pad, c.y0 + y + h - pad, ink, ink < 0.8))
     return heads
@@ -151,7 +153,7 @@ def find_holes(bw: np.ndarray, sp: float, half_out: Optional[list[Head]] = None)
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in stats[i])
         if (0.2 * sp * sp <= a <= 0.9 * sp * sp and 0.5 * sp <= w <= 1.3 * sp and 0.25 * sp <= h <= 0.8 * sp):
-            if 0.42 <= a / (w * h) <= 0.9 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
+            if 0.42 <= a / (w * h) <= 1.0 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
                 out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
                 continue
         # Split half-hole cut by a staff line
@@ -412,7 +414,10 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 advance = 2
         if kind in ("#", "b"):
             nxt = tail[idx + advance] if idx + advance < len(tail) else None
+            # Do NOT check `holes` here: `find_holes` matches the enclosed triangle inside digit `4`
+            # of `2/4` and `5/4` time signatures, which would prematurely break key signatures (e.g. 920, 952).
             if (nxt is not None and not looks_like_time(nxt) and heads_of(nxt) and nxt.x0 - c.x1 <= 1.5 * sp
+                    and staff.top - 1.5 * sp <= nxt.cy <= staff.bottom + 1.5 * sp
                     and not _time_cluster(tail, idx + advance, c.x1, staff)):
                 break  # belongs to the first note, not to the key signature
             key_accs.append((kind, c))
@@ -442,7 +447,18 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             idx += used
         else:
             cluster = _time_cluster(tail, idx, header_end, staff)
-            if cluster:
+            if cluster and not (
+                len(cluster) == 1
+                and (
+                    heads_of(cluster[0])
+                    or any(
+                        cluster[0].x0 - 0.5 * sp <= h.cx <= cluster[0].x1 + 0.5 * sp
+                        and cluster[0].y0 - 0.5 * sp <= h.cy <= cluster[0].y1 + 0.5 * sp
+                        for h in (holes or [])
+                        if not h.half
+                    )
+                )
+            ):
                 res.time_sig_seen = True
                 bx0, by0 = min(c.x0 for c in cluster), min(c.y0 for c in cluster)
                 bx1, by1 = max(c.x1 for c in cluster), max(c.y1 for c in cluster)
@@ -486,8 +502,12 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 for b in hs:
                     if abs(hole.cx - b.cx) < 0.7 * sp and abs(hole.cy - b.cy) < 0.7 * sp:
                         b.hollow = True
+                        if abs(staff.position(hole.cy) - round(staff.position(hole.cy))) < abs(staff.position(b.cy) - round(staff.position(b.cy))):
+                            b.cy = hole.cy
             continue
-        owners = [c for c in content if c.x0 - 0.5 * sp <= hole.cx <= c.x1 + 0.5 * sp and c.y0 - 0.5 * sp <= hole.cy <= c.y1 + 0.5 * sp]
+        owners = [c for c in content
+                  if not (c.w > 6.0 * sp and c.area / (c.w * c.h) < 0.15)
+                  and c.x0 - 0.5 * sp <= hole.cx <= c.x1 + 0.5 * sp and c.y0 - 0.5 * sp <= hole.cy <= c.y1 + 0.5 * sp]
         owner = max(owners, key=lambda c: c.area, default=None)
         if owner is not None:
             if classify_accidental(owner, sp):
@@ -572,6 +592,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             _mark(res, "unknown", c.bbox, "?", 0.0)
         return 1
 
+    bars.extend(_extract_volta_barlines(content, staff))
     bar_items, repeat_dot_ids = _detect_repeat_bars(bars, content, header_end, staff)
     mid_time_ids: set[int] = set()
     mid_time_boxes: list[tuple[int, int, int, int]] = []
@@ -599,6 +620,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     res.items.extend(mid_keys)
 
     c_idx = 0
+    note_tips: dict[int, tuple[float, float]] = {}
     while c_idx < len(content):
         c = content[c_idx]
         if c.id in skip_ids:
@@ -607,7 +629,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         heads = comp_heads[c.id]
         if heads:
             for h in heads:
-                it = _make_note(staff, c, h, base, ledgers, res, src)
+                it = _make_note(staff, c, h, base, ledgers, res, src, tip_out=note_tips)
                 if it is not None:
                     notes.append(it)
             c_idx += 1
@@ -616,6 +638,29 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                for hh in standalone):
             c_idx += 1
             continue  # a fragment of a hollow head's broken ring
+        if (0.25 * sp <= c.w <= 1.0 * sp and 0.8 * sp <= c.h <= 2.4 * sp
+                and classify_accidental(c, sp) is None and not _is_dot(c, sp)):
+            flag_owner = None
+            for n in reversed(notes):
+                if c.x0 - n.x > 2.5 * sp:
+                    break
+                if n.stem is None or n.hollow or n.flags != 0 or id(n) not in note_tips:
+                    continue
+                tx, ty = note_tips[id(n)]
+                if not (tx - 0.2 * sp <= c.x0 <= tx + 1.0 * sp):
+                    continue
+                if n.stem == "up" and ty - 0.5 * sp <= c.y0 <= ty + 1.5 * sp and c.y1 <= n.bbox[3]:
+                    flag_owner = n
+                    break
+                if n.stem == "down" and ty - 1.5 * sp <= c.y1 <= ty + 0.5 * sp and c.y0 >= n.bbox[1]:
+                    flag_owner = n
+                    break
+            if flag_owner is not None:
+                flag_owner.flags = 1
+                flag_owner.duration = Fraction(1, 8)
+                _mark(res, "flag", c.bbox, "flag", 0.9)
+                c_idx += 1
+                continue
         if _is_three(c, staff):
             tri_digits.append(c)  # maybe the 3 of a triplet: decided once the notes are known
             c_idx += 1
@@ -629,6 +674,10 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         c_idx += consumed
     for h in standalone:
         if any(tb[0] - 0.3 * sp <= h.cx <= tb[2] + 0.3 * sp and tb[1] - 0.3 * sp <= h.cy <= tb[3] + 0.3 * sp for tb in mid_time_boxes):
+            continue
+        if any(a.x0 - 0.4 * sp <= h.cx <= a.x1 + 0.4 * sp and a.y0 - 0.4 * sp <= h.cy <= a.y1 + 0.4 * sp for _, a in accs):
+            continue
+        if any(it.kind == "rest" and it.bbox[0] - 0.4 * sp <= h.cx <= it.bbox[2] + 0.4 * sp and it.bbox[1] - 0.4 * sp <= h.cy <= it.bbox[3] + 0.4 * sp for it in res.items):
             continue
         it = _make_note(staff, None, h, base, ledgers, res, src)
         if it is not None:
@@ -763,7 +812,7 @@ def _detect_repeat_bars(bars: list[Comp], content: list[Comp], header_end: float
         by0 = min(c.y0 for c in grp)
         by1 = max(c.y1 for c in grp)
         kind = "|"
-        if len(grp) >= 2:
+        if len(grp) >= 2 or bx1 - bx0 >= 0.40 * sp:
             left = _dot_pair(bx0 - 1.5 * sp, bx0)
             right = _dot_pair(bx1, bx1 + 1.5 * sp)
             if left and right:
@@ -825,14 +874,57 @@ def _read_volta_digit(c: Comp, sp: float) -> Optional[int]:
     return None
 
 
+def _extract_volta_barlines(content: list[Comp], staff: Staff) -> list[Comp]:
+    """Recover staff barlines that merged into the left/right vertical drop of a volta bracket."""
+    sp = staff.spacing
+    out: list[Comp] = []
+    next_id = -1
+    top_rows = max(2, int(round(0.35 * sp)))
+    left_cols = max(2, int(round(0.35 * sp)))
+    strip_w = max(2, int(round(0.6 * sp)))
+    for c in content:
+        if not (staff.top - 7.5 * sp <= c.y0 <= staff.top - 0.8 * sp):
+            continue
+        if not (staff.bottom - 0.35 * sp <= c.y1 <= staff.bottom + 0.5 * sp):
+            continue
+        if c.w < 3.0 * sp or c.area / (c.w * c.h) > 0.22:
+            continue
+        top_cov = float(c.mask[:top_rows, :].any(axis=0).mean())
+        hook_rows = min(c.h, max(top_rows + 1, int(round(2.0 * sp))))
+        left_cov = float(c.mask[:hook_rows, :left_cols].any(axis=1).mean())
+        interior = c.mask[top_rows:hook_rows, left_cols : max(left_cols + 1, c.w - left_cols)]
+        if top_cov < 0.75 or left_cov < 0.60 or (interior.size > 0 and float(interior.mean()) > 0.05):
+            continue
+        ys0 = max(0, int(round(staff.top)) - c.y0)
+        ys1 = min(c.h, int(round(staff.bottom)) - c.y0 + 1)
+        if ys1 - ys0 < 0.85 * staff.height:
+            continue
+        for x_off in (0, max(0, c.w - strip_w)):
+            sub = c.mask[ys0:ys1, x_off : min(c.w, x_off + strip_w)]
+            cols = np.where(sub.any(axis=0))[0]
+            if not len(cols):
+                continue
+            ca, cb = int(cols[0]), int(cols[-1]) + 1
+            sub_trim = sub[:, ca:cb]
+            if sub_trim.shape[1] > 0.8 * sp:
+                continue
+            if max(longest_run(sub_trim[:, x]) for x in range(sub_trim.shape[1])) < 0.9 * sub_trim.shape[0]:
+                continue
+            bx0 = c.x0 + x_off + ca
+            bx1 = c.x0 + x_off + cb
+            by0 = c.y0 + ys0
+            by1 = c.y0 + ys1
+            out.append(Comp(next_id, bx0, by0, bx1, by1, int(sub_trim.sum()), sub_trim))
+            next_id -= 1
+    return out
+
+
 def _detect_voltas(content: list[Comp], bar_items: list[Item], staff: Staff) -> tuple[list[tuple[int, int, int, int, int]], set[int]]:
     """Detect volta ending brackets (1., 2., ...) above the staff."""
     sp = staff.spacing
     brackets: list[Comp] = []
     for c in content:
         if not (staff.top - 7.5 * sp <= c.y0 <= staff.top - 0.8 * sp):
-            continue
-        if c.y1 > staff.top + 0.2 * sp or c.h > 2.5 * sp:
             continue
         if c.w < 3.0 * sp or c.h < 0.8 * sp:
             continue
@@ -841,6 +933,16 @@ def _detect_voltas(content: list[Comp], bar_items: list[Item], staff: Staff) -> 
         top_rows = max(2, int(round(0.35 * sp)))
         left_cols = max(2, int(round(0.35 * sp)))
         top_cov = float(c.mask[:top_rows, :].any(axis=0).mean())
+        if c.y1 > staff.top + 0.2 * sp or c.h > 2.5 * sp:
+            # Allow a volta bracket whose right vertical drop merges with a staff barline.
+            if c.y1 > staff.bottom + 0.5 * sp:
+                continue
+            hook_rows = min(c.h, max(top_rows + 1, int(round(2.0 * sp))))
+            left_cov = float(c.mask[:hook_rows, :left_cols].any(axis=1).mean())
+            interior = c.mask[top_rows:hook_rows, left_cols : max(left_cols + 1, c.w - left_cols)]
+            if top_cov >= 0.75 and left_cov >= 0.60 and (interior.size == 0 or float(interior.mean()) <= 0.05):
+                brackets.append(c)
+            continue
         left_cov = float(c.mask[:, :left_cols].any(axis=1).mean())
         if top_cov >= 0.75 and left_cov >= 0.60:
             brackets.append(c)
@@ -916,7 +1018,8 @@ def _detect_mid_clefs(
 
         # Mid-system treble clef: tall glyph spanning staff with a central vertical spine
         if (4.2 * sp <= c.h <= 8.5 * sp and 0.9 * sp <= c.w <= 3.5 * sp
-                and c.y0 <= staff.lines[0] + 0.5 * sp and c.y1 >= staff.lines[3] - 0.3 * sp):
+                and c.y0 <= staff.lines[0] + 0.5 * sp and c.y1 >= staff.lines[3] - 0.3 * sp
+                and not comp_heads.get(c.id, [])):
             mid_st = [x for x, _r in strokes(c, 0.50) if 0.25 * c.w <= x <= 0.75 * c.w]
             if mid_st:
                 emit_x = (near_bar_before.x + 0.01) if near_bar_before is not None else c.cx
@@ -944,7 +1047,7 @@ def _detect_mid_clefs(
             top_ink = int(c.mask[: max(1, c.h // 2), :].sum())
             bot_ink = int(c.mask[c.h // 2 :, :].sum())
             top_heavy = top_ink >= 1.35 * max(1, bot_ink) and c.cy < staff.lines[2] + 0.1 * sp
-            if dot_pair is not None or ((near_bar_after is not None or near_bar_before is not None) and top_heavy):
+            if dot_pair is not None or (not comp_heads.get(c.id, []) and (near_bar_after is not None or near_bar_before is not None) and top_heavy):
                 emit_x = (near_bar_before.x + 0.01) if near_bar_before is not None else c.cx
                 items.append(Item("clef_change", emit_x, c.bbox, 0.85, c.id, clef="bass"))
                 used.add(c.id)
@@ -1160,9 +1263,11 @@ def _is_common_time(c: Comp, staff: Staff) -> bool:
     mid_right_open = (
         not m[int(0.35 * h) : int(0.75 * h), int(0.75 * w) :].any(axis=1).all()
         or not m[int(0.4 * h) : int(0.6 * h), int(0.35 * w) : int(0.7 * w)].any()
+        or float(m[int(0.52 * h) : int(0.80 * h), int(0.35 * w) : int(0.75 * w)].mean()) <= 0.08
     )
     top_right, bottom_right = m[: int(0.35 * h), int(0.5 * w) :], m[int(0.65 * h) :, int(0.5 * w) :]
-    return bool(left >= 0.5 * h and mid_right_open and top_right.any() and bottom_right.any()
+    left_col_cov = float(m[:, :max(1, int(0.3 * w))].any(axis=1).mean())
+    return bool((left >= 0.5 * h or left_col_cov >= 0.65) and mid_right_open and top_right.any() and bottom_right.any()
                 and not _is_cut_time(c, sp))
 
 
@@ -1233,7 +1338,17 @@ def _is_barline(c: Comp, staff: Staff) -> bool:
     if not (c.y0 <= staff.top + 0.35 * sp and c.y1 >= staff.bottom - 0.35 * sp):
         return False
     # ...and is one straight vertical stroke (a zigzag quarter rest is as tall but not straight)
-    return max(longest_run(c.mask[:, x]) for x in range(c.w)) >= 0.9 * c.h
+    if max(longest_run(c.mask[:, x]) for x in range(c.w)) < 0.9 * c.h:
+        return False
+    # Reject stems with an attached broken-ring hollow head cap or flag: they are wider than a single
+    # barline, not solidly filled like a thick final barline, and bulge in at least one row.
+    if c.w > 0.35 * sp:
+        fill = c.area / (c.w * c.h)
+        if fill < 0.50:
+            return False
+        if fill < 0.70 and int(c.mask.sum(axis=1).max()) > 0.35 * sp:
+            return False
+    return True
 
 
 def _staff_pos(staff: Staff, h: Head, ledgers, res: StaffResult):
@@ -1343,7 +1458,10 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
             xa, xb = columns[i][0].x, columns[i + 2][0].x
             if bars and any(xa < b.cx < xb for b in bars):
                 continue
-            beamed = sum(1 for k in range(i, i + 3) for it in columns[k] if it.flags > 0) >= 2
+            beamed = (
+                all(any(it.flags > 0 or it.kind == "rest" for it in columns[k]) for k in range(i, i + 3))
+                and sum(1 for k in range(i, i + 3) for it in columns[k] if it.flags > 0) >= 2
+            )
             has_bracket = any(
                 abs(b.cy - d.cy) <= 1.3 * sp and xa - 1.5 * sp <= b.cx <= xb + 1.5 * sp
                 for b in brackets
@@ -1376,7 +1494,8 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
     return groups
 
 
-def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res: StaffResult, src) -> Optional[Item]:
+def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res: StaffResult, src,
+               tip_out: Optional[dict[int, tuple[float, float]]] = None) -> Optional[Item]:
     sp = staff.spacing
     found = _staff_pos(staff, h, ledgers, res)
     if found is None:
@@ -1401,6 +1520,8 @@ def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res
         dur = Fraction(1, 4 * 2**flags)
     it = Item("note", h.cx, (int(h.x0), int(h.y0), int(h.x1), int(h.y1)), conf, c.id if c is not None else -1, pos=pos, duration=dur,
               hollow=hollow, stem=stem, flags=flags)
+    if tip_pt is not None and tip_out is not None:
+        tip_out[id(it)] = (float(tip_pt[0]), float(tip_pt[1]))
     it.notes.append(f"pos_f={pos_f:.2f}")
     it.diatonic = base + pos  # type: ignore[attr-defined]
     _mark(res, "note", it.bbox, "", conf)
