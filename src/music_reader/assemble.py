@@ -100,6 +100,7 @@ def build_voice(
     key: KeySignature,
     diagnostics: list[Diagnostic],
     allow_key_changes: bool = True,
+    allow_meter_changes: bool = True,
 ) -> Voice:
     """``selected``: (staff result, page number, system index) in reading order."""
     voice = Voice("1", "melody")
@@ -138,6 +139,10 @@ def build_voice(
                 if it.clef is not None and it.clef != active_clef:
                     active_clef = it.clef
                     measure.clef = it.clef
+                continue
+            if it.kind == "time_change":
+                if allow_meter_changes and it.meter is not None:
+                    measure.meter = Meter.parse(it.meter)
                 continue
             base = CLEF_BASE.get(active_clef, BASE_TREBLE)
             if it.kind == "bar":

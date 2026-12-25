@@ -152,8 +152,15 @@ def find_holes(bw: np.ndarray, sp: float, half_out: Optional[list[Head]] = None)
     pad_x, pad_y = 0.25 * sp, 0.2 * sp
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in stats[i])
-        if (0.2 * sp * sp <= a <= 0.9 * sp * sp and 0.5 * sp <= w <= 1.3 * sp and 0.25 * sp <= h <= 0.8 * sp):
-            if 0.42 <= a / (w * h) <= 1.0 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
+        if 0.2 * sp * sp <= a <= 0.9 * sp * sp and 0.5 * sp <= w <= 1.3 * sp:
+            fill = a / (w * h)
+            if 0.25 * sp <= h <= 0.8 * sp and 0.42 <= fill <= 1.0 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
+                out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
+                continue
+            # Whole notes can have a slightly rounder, taller oval hole (up to ~0.90 sp), whereas rectangular
+            # pockets between staff lines and vertical strokes have fill >= 0.90.
+            if (0.8 * sp < h <= 0.90 * sp and 0.55 * sp <= w <= 1.15 * sp
+                    and 0.55 <= fill <= 0.88 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.90):
                 out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
                 continue
         # Split half-hole cut by a staff line
@@ -294,6 +301,46 @@ def _try_merge_accidental(c1: Comp, c2: Comp, sp: float) -> Optional[tuple[str, 
     return None
 
 
+def _extract_merged_accidental(c: Comp, sp: float) -> Optional[tuple[str, Comp]]:
+    """Extract a sharp or natural accidental that touched a thin horizontal slur/tie stroke."""
+    if not (1.6 * sp <= c.h <= 3.8 * sp and c.w > 1.8 * sp):
+        return None
+    st = strokes(c, 0.50)
+    if len(st) < 2:
+        return None
+    for i in range(len(st) - 1):
+        xa, _ = st[i]
+        xb, _ = st[i + 1]
+        if not (0.15 * sp <= xb - xa <= 0.85 * sp):
+            continue
+        pad = int(round(0.35 * sp))
+        x0 = max(0, int(np.floor(xa)) - pad)
+        x1 = min(c.w, int(np.ceil(xb)) + pad + 1)
+        if not (0.5 * sp <= (x1 - x0) <= 1.8 * sp):
+            continue
+        # Outside the accidental columns there should only be a thin slur/tie, never a notehead or stem.
+        outside_max = 0
+        for x in range(c.w):
+            if x0 <= x < x1:
+                continue
+            r = longest_run(c.mask[:, x])
+            if r > outside_max:
+                outside_max = r
+        if outside_max >= 0.9 * sp:
+            continue
+        sub_mask = c.mask[:, x0:x1]
+        ys = np.nonzero(sub_mask.any(axis=1))[0]
+        if not len(ys):
+            continue
+        y0, y1 = int(ys[0]), int(ys[-1]) + 1
+        trimmed = sub_mask[y0:y1, :]
+        sub = Comp(c.id, c.x0 + x0, c.y0 + y0, c.x0 + x1, c.y0 + y1, int(trimmed.sum()), trimmed)
+        acc = classify_accidental(sub, sp)
+        if acc in ("#", "n"):
+            return acc, sub
+    return None
+
+
 @dataclass
 class Item:
     kind: str  # "note" | "rest" | "bar" | "key_change" | "clef_change"
@@ -322,6 +369,7 @@ class Item:
     lyrics: list[str] = field(default_factory=list)
     key_fifths: Optional[int] = None
     clef: Optional[str] = None
+    meter: Optional[str] = None
 
 
 @dataclass
@@ -332,6 +380,7 @@ class StaffResult:
     key_fifths: Optional[int] = None
     time_sig_seen: bool = False
     time_signature: Optional[str] = None
+    alt_time_signatures: list[str] = field(default_factory=list)
     time_signature_confidence: float = 0.0
     items: list[Item] = field(default_factory=list)
     diagnostics: list[Diagnostic] = field(default_factory=list)
@@ -382,7 +431,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
 
     def heads_of(c):
         if c.id not in heads_cache:
-            if classify_accidental(c, sp):
+            if classify_accidental(c, sp) or _extract_merged_accidental(c, sp) is not None:
                 heads_cache[c.id] = []
             else:
                 found = find_heads(c, sp)
@@ -413,12 +462,16 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 kind, c = m
                 advance = 2
         if kind in ("#", "b"):
-            nxt = tail[idx + advance] if idx + advance < len(tail) else None
+            nxt_idx = next(
+                (k for k in range(idx + advance, len(tail))
+                 if staff.top - 1.5 * sp <= tail[k].cy <= staff.bottom + 1.5 * sp),
+                None,
+            )
+            nxt = tail[nxt_idx] if nxt_idx is not None else None
             # Do NOT check `holes` here: `find_holes` matches the enclosed triangle inside digit `4`
             # of `2/4` and `5/4` time signatures, which would prematurely break key signatures (e.g. 920, 952).
             if (nxt is not None and not looks_like_time(nxt) and heads_of(nxt) and nxt.x0 - c.x1 <= 1.5 * sp
-                    and staff.top - 1.5 * sp <= nxt.cy <= staff.bottom + 1.5 * sp
-                    and not _time_cluster(tail, idx + advance, c.x1, staff)):
+                    and not _time_cluster(tail, nxt_idx, c.x1, staff)):
                 break  # belongs to the first note, not to the key signature
             key_accs.append((kind, c))
             for k in range(idx, idx + advance):
@@ -442,7 +495,10 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         s0 = tail[idx]
         if read is not None:
             text, conf, label, bbox, header_end, used = read
-            res.time_sig_seen, res.time_signature, res.time_signature_confidence = True, text, conf
+            parts = text.split("+")
+            res.time_sig_seen, res.time_signature, res.time_signature_confidence = True, parts[0], conf
+            if len(parts) > 1:
+                res.alt_time_signatures = parts[1:]
             _mark(res, "time", bbox, label, conf)
             idx += used
         else:
@@ -450,7 +506,8 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             if cluster and not (
                 len(cluster) == 1
                 and (
-                    heads_of(cluster[0])
+                    classify_accidental(cluster[0], sp) is not None
+                    or heads_of(cluster[0])
                     or any(
                         cluster[0].x0 - 0.5 * sp <= h.cx <= cluster[0].x1 + 0.5 * sp
                         and cluster[0].y0 - 0.5 * sp <= h.cy <= cluster[0].y1 + 0.5 * sp
@@ -465,7 +522,9 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 _mark(res, "time", (bx0, by0, bx1, by1), "time signature (digits not read)")
                 header_end = bx1
                 idx = tail.index(cluster[-1]) + 1
-            elif s0.x0 - header_end <= 3.0 * sp and looks_like_time(s0) and not any(not h.hollow for h in heads_of(s0)):
+            elif (s0.x0 - header_end <= 3.0 * sp and looks_like_time(s0)
+                  and classify_accidental(s0, sp) is None
+                  and not any(not h.hollow for h in heads_of(s0))):
                 res.time_sig_seen = True  # two touching digits whose reading failed
                 _mark(res, "time", s0.bbox, "time signature (digits not read)")
                 header_end = s0.x1
@@ -491,7 +550,31 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     frags: list[Comp] = []
     # hollow heads found as enclosed white regions, attached to the component that holds their stem
     double_bars = [(min(b1.x0, b2.x0), max(b1.x1, b2.x1)) for i, b1 in enumerate(bars) for b2 in bars[i + 1:] if abs(b1.cx - b2.cx) <= 1.2 * sp]
-    all_holes = [h for h in (holes or []) if staff.top - 5 * sp <= h.cy <= staff.bottom + 5 * sp and h.cx > header_end and not any(x0 - 0.2 * sp <= h.cx <= x1 + 0.2 * sp for x0, x1 in double_bars)]
+
+    def _touches_bar(h: Head) -> bool:
+        ix0 = min(h.cx, h.x0 + 0.25 * sp)
+        ix1 = max(h.cx, h.x1 - 0.25 * sp)
+        for b in bars:
+            if not (b.y0 - 0.2 * sp <= h.cy <= b.y1 + 0.2 * sp):
+                continue
+            cols = np.nonzero(b.mask.any(axis=0))[0]
+            if not len(cols):
+                continue
+            bx0 = b.x0 + int(cols[0])
+            bx1 = b.x0 + int(cols[-1]) + 1
+            # A white pocket formed *against* a barline touches the barline's ink directly (no black rim);
+            # a real hollow notehead has a ~0.25 sp black rim separating its white hole from any barline.
+            if ix0 <= bx1 + 0.08 * sp and ix1 >= bx0 - 0.08 * sp:
+                return True
+        return False
+
+    all_holes = [
+        h for h in (holes or [])
+        if staff.top - 5 * sp <= h.cy <= staff.bottom + 5 * sp
+        and h.cx > header_end
+        and not any(x0 - 0.2 * sp <= h.cx <= x1 + 0.2 * sp for x0, x1 in double_bars)
+        and not _touches_bar(h)
+    ]
     my_holes = [h for h in all_holes if not h.half]
     half_holes = [h for h in all_holes if h.half]
     comp_heads: dict[int, list[Head]] = {c.id: ([] if classify_accidental(c, sp) else list(heads_of(c))) for c in content}
@@ -510,8 +593,8 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                   and c.x0 - 0.5 * sp <= hole.cx <= c.x1 + 0.5 * sp and c.y0 - 0.5 * sp <= hole.cy <= c.y1 + 0.5 * sp]
         owner = max(owners, key=lambda c: c.area, default=None)
         if owner is not None:
-            if classify_accidental(owner, sp):
-                continue  # the bowl of a flat sign, not a note head
+            if classify_accidental(owner, sp) or _classify_rest(owner, staff) is not None:
+                continue  # the bowl of a flat sign or a rest pocket, not a note head
             if any(not h.hollow for h in comp_heads[owner.id]):
                 continue  # stem already has a solid head; cannot also hold a hollow head
             if owner.h >= 1.5 * sp:
@@ -520,21 +603,33 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 standalone.append(hole)
         else:
             standalone.append(hole)
+    split_acc_ids: set[int] = set()
+    for ci in range(len(content) - 1):
+        if _try_merge_accidental(content[ci], content[ci + 1], sp) is not None:
+            split_acc_ids.add(content[ci].id)
+            split_acc_ids.add(content[ci + 1].id)
     for c in content:
-        if comp_heads[c.id] or c.h < 2.2 * sp or c.w > 0.7 * sp or classify_accidental(c, sp):
+        if (comp_heads[c.id] or c.id in split_acc_ids or c.h < 2.2 * sp or c.w > 1.5 * sp
+                or classify_accidental(c, sp) or _classify_rest(c, staff) is not None):
+            continue
+        if c.w > 0.7 * sp and len(strokes(c, 0.55)) != 1:
             continue
         matched = False
+        x_pad = 1.2 * sp if c.w <= 0.7 * sp else 0.4 * sp
+        y_pad = 0.7 * sp if c.w <= 0.7 * sp else 0.85 * sp
         for hh in half_holes:
-            if not (c.x0 - 1.2 * sp <= hh.cx <= c.x1 + 1.2 * sp):
+            if not (c.x0 - x_pad <= hh.cx <= c.x1 + x_pad):
                 continue
-            if min(abs(hh.cy - c.y0), abs(hh.cy - c.y1)) > 0.7 * sp:
+            if min(abs(hh.cy - c.y0), abs(hh.cy - c.y1)) > y_pad:
                 continue
             line = min(staff.lines, key=lambda ly: abs(hh.cy - ly))
             if abs(hh.cy - line) <= 0.6 * sp:
-                comp_heads[c.id].append(Head(hh.cx, float(line), hh.x0, line - 0.5 * sp, hh.x1, line + 0.5 * sp, 0.6, True))
-                matched = True
-                break
-        if matched:
+                cand = Head(hh.cx, float(line), hh.x0, line - 0.5 * sp, hh.x1, line + 0.5 * sp, 0.6, True)
+                if _find_stem(c, cand, sp)[0] is not None:
+                    comp_heads[c.id].append(cand)
+                    matched = True
+                    break
+        if matched or c.w > 0.85 * sp:
             continue
         # Broken-ring hollow head: stem + detached arc fragment (e.g. space-sitting half note)
         for f in content:
@@ -564,6 +659,10 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         acc = classify_accidental(c, sp) if staff.top - 2.5 * sp <= c.cy <= staff.bottom + 2.5 * sp else None
         acc_comp = c
         adv = 1
+        if acc is None and staff.top - 2.5 * sp <= c.cy <= staff.bottom + 2.5 * sp:
+            m_slur = _extract_merged_accidental(c, sp)
+            if m_slur is not None:
+                acc, acc_comp = m_slur
         if acc is None and c_next is not None and staff.top - 2.5 * sp <= c.cy <= staff.bottom + 2.5 * sp:
             m = _try_merge_accidental(c, c_next, sp)
             if m is not None:
@@ -607,6 +706,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                     for k in range(t_idx, min(len(content), t_idx + used_cnt)):
                         mid_time_ids.add(content[k].id)
                     mid_time_boxes.append(tbbox)
+                    res.items.append(Item("time_change", float(tbbox[0]), tbbox, conf, content[t_idx].id, meter=text.split("+")[0]))
                     _mark(res, "time", tbbox, label, conf)
     fermatas, fermata_ids = _detect_fermatas(content, staff)
     volta_brackets, volta_ids = _detect_voltas(content, bar_items, staff)
@@ -683,7 +783,10 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         if it is not None:
             notes.append(it)
 
-    tri_groups = _triplet_groups(notes + [i for i in res.items if i.kind == "rest"], tri_digits, tri_brackets, sp, other, res, bars)
+    tri_groups = _triplet_groups(
+        notes + [i for i in res.items if i.kind == "rest"],
+        tri_digits, tri_brackets, sp, other, res, bars, content=content, comp_heads=comp_heads,
+    )
 
     for kind, c in accs:
         target = _nearest_note(notes, c, sp)
@@ -693,9 +796,16 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         else:
             target.accidental = kind
             _mark(res, "accidental", c.bbox, kind, 1.0)
+    note_dots: dict[int, list[Comp]] = {}
     for c in dots:
         target = _note_for_dot(notes, c, sp)
         if target is not None and target.duration is not None:
+            prev_dots = note_dots.setdefault(id(target), [])
+            # A single dot split across a staff line yields two vertically stacked halves at the same x;
+            # genuine double dots stand side by side horizontally (> 0.4 sp apart).
+            if any(abs(c.cx - p.cx) <= 0.4 * sp for p in prev_dots):
+                continue
+            prev_dots.append(c)
             target.dots += 1
             _mark(res, "dot", c.bbox, ".", 1.0)
     for it in notes:
@@ -1105,7 +1215,11 @@ def _detect_mid_key_changes(
                     advance = 2
                     orig_ids = [content[idx].id, content[idx + 1].id]
             if kind in ("#", "b", "n"):
-                nxt = next((content[k] for k in range(idx + advance, len(content)) if content[k].id not in skip_ids), None)
+                nxt = next(
+                    (content[k] for k in range(idx + advance, len(content))
+                     if content[k].id not in skip_ids and staff.top - 1.5 * sp <= content[k].cy <= staff.bottom + 1.5 * sp),
+                    None,
+                )
                 if not accs_seq and not is_double and nxt is not None and heads_of(nxt) and nxt.x0 - c.x1 <= 1.5 * sp:
                     break  # single accidental on the first note after a single barline
                 accs_seq.append((kind, c, orig_ids))
@@ -1210,6 +1324,8 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
                 return "2/2", 0.8, "cut time 2/2", first.bbox, first.x1, 1
     if not cluster:
         return None
+    if len(cluster) == 1 and classify_accidental(cluster[0], sp) in ("#", "b", "n"):
+        return None
     x0, y0 = min(c.x0 for c in cluster), min(c.y0 for c in cluster)
     x1, y1 = max(c.x1 for c in cluster), max(c.y1 for c in cluster)
     canvas = np.zeros((y1 - y0, x1 - x0), bool)
@@ -1232,9 +1348,31 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
     up = tuple((b0, min(b1, mid - 1)) for b0, b1 in bands if b0 < mid)
     down = tuple((max(b0, mid) - mid, b1 - mid) for b0, b1 in bands if b1 >= mid)
     reading = cvdigits.read_time_signature(canvas[:mid], canvas[mid:], up, down)
-    if reading is None or reading.score < TIME_MIN_SCORE or reading.margin < TIME_MIN_MARGIN:
-        return None
-    return reading.text, round(min(1.0, reading.score), 2), f"time signature {reading.text}", (x0, y0, x1, y1), x1, len(cluster)
+    single_ok = reading is not None and reading.score >= TIME_MIN_SCORE and reading.margin >= TIME_MIN_MARGIN
+    # Dual/alternating printed time signature side-by-side (e.g. 2/2 3/2 in hymnals)
+    cw = canvas.shape[1]
+    if cw >= 2.0 * sp and not any(classify_accidental(c, sp) is not None for c in cluster):
+        col_ink = canvas.sum(axis=0)
+        lo_c, hi_c = int(0.30 * cw), int(0.70 * cw)
+        zero_cols = [col for col in range(lo_c, hi_c + 1) if col_ink[col] == 0]
+        if zero_cols:
+            cut = zero_cols[len(zero_cols) // 2]
+            if cut >= 0.8 * sp and cw - cut - 1 >= 0.8 * sp:
+                mid_dual = mid if gaps else min(max(1, int(round(staff.lines[2])) - y0), canvas.shape[0] - 2)
+                up_d = tuple((b0, min(b1, mid_dual - 1)) for b0, b1 in bands if b0 < mid_dual)
+                down_d = tuple((max(b0, mid_dual) - mid_dual, b1 - mid_dual) for b0, b1 in bands if b1 >= mid_dual)
+                r1 = cvdigits.read_time_signature(canvas[:mid_dual, :cut], canvas[mid_dual:, :cut], up_d, down_d)
+                r2 = cvdigits.read_time_signature(canvas[:mid_dual, cut + 1 :], canvas[mid_dual:, cut + 1 :], up_d, down_d)
+                if (r1 is not None and r2 is not None and r1.text != r2.text
+                        and r1.denominator == r2.denominator
+                        and r1.score >= TIME_MIN_SCORE and r1.margin >= TIME_MIN_MARGIN
+                        and r2.score >= TIME_MIN_SCORE and r2.margin >= TIME_MIN_MARGIN):
+                    dual_score = (r1.score + r2.score) / 2
+                    if not single_ok or dual_score > reading.score + 0.08:
+                        return f"{r1.text}+{r2.text}", round(min(1.0, dual_score), 2), f"time signature {r1.text} {r2.text}", (x0, y0, x1, y1), x1, len(cluster)
+    if single_ok:
+        return reading.text, round(min(1.0, reading.score), 2), f"time signature {reading.text}", (x0, y0, x1, y1), x1, len(cluster)
+    return None
 
 
 def _bridge_bands(canvas: np.ndarray, bands: list[tuple[int, int]], reach: int = 2) -> None:
@@ -1440,7 +1578,8 @@ def _is_straight_stroke(c: Comp, sp: float) -> bool:
 
 
 def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp], sp: float, other, res: StaffResult,
-                    bars: Optional[list[Comp]] = None):
+                    bars: Optional[list[Comp]] = None, content: Optional[list[Comp]] = None,
+                    comp_heads: Optional[dict[int, list[Head]]] = None):
     """Find the three columns each "3" belongs to. A digit that does not sit beyond the stems of three neighbouring
     columns is handed back to ``other`` (and read as whatever else it may be); so is a stroke that is no bracket."""
     columns: list[list[Item]] = []
@@ -1449,8 +1588,32 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
             columns[-1].append(it)
         else:
             columns.append([it])
+
+    def _in_text_line(d: Comp) -> bool:
+        if not content:
+            return False
+        for o in content:
+            if o.id == d.id:
+                continue
+            if comp_heads is not None and comp_heads.get(o.id):
+                continue
+            if not (0.45 * sp <= o.h <= 2.4 * sp and 0.2 * sp <= o.w <= 2.2 * sp):
+                continue
+            if _is_straight_stroke(o, sp):
+                continue
+            ov_y = min(o.y1, d.y1) - max(o.y0, d.y0)
+            if ov_y < 0.4 * min(o.h, d.h) or abs(o.cy - d.cy) > 0.7 * sp:
+                continue
+            gap_x = max(o.x0 - d.x1, d.x0 - o.x1)
+            if -0.2 * sp <= gap_x <= 0.7 * sp:
+                return True
+        return False
+
     groups, used, taken = [], set(), []
     for d in sorted(digits, key=lambda c: c.x0):
+        if _in_text_line(d):
+            other(d)
+            continue
         best = None
         for i in range(len(columns) - 2):
             if used & {i, i + 1, i + 2}:
@@ -1458,9 +1621,12 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
             xa, xb = columns[i][0].x, columns[i + 2][0].x
             if bars and any(xa < b.cx < xb for b in bars):
                 continue
+            flagged_items = [it for k in range(i, i + 3) for it in columns[k] if it.flags > 0]
+            same_beam = len({it.comp for it in flagged_items}) == 1
             beamed = (
                 all(any(it.flags > 0 or it.kind == "rest" for it in columns[k]) for k in range(i, i + 3))
-                and sum(1 for k in range(i, i + 3) for it in columns[k] if it.flags > 0) >= 2
+                and len(flagged_items) >= 2
+                and same_beam
             )
             has_bracket = any(
                 abs(b.cy - d.cy) <= 1.3 * sp and xa - 1.5 * sp <= b.cx <= xb + 1.5 * sp
@@ -1606,7 +1772,8 @@ def _nearest_note(notes: list[Item], c: Comp, sp: float) -> Optional[Item]:
 
 
 def _is_dot(c: Comp, sp: float) -> bool:
-    return (0.12 * sp <= c.w <= 0.65 * sp and 0.12 * sp <= c.h <= 0.65 * sp and c.area / (c.w * c.h) >= 0.5)
+    return (0.12 * sp <= c.w <= 0.65 * sp and 0.12 * sp <= c.h <= 0.65 * sp
+            and max(c.w, c.h) <= 1.85 * min(c.w, c.h) and c.area / (c.w * c.h) >= 0.5)
 
 
 def _note_for_dot(notes: list[Item], c: Comp, sp: float) -> Optional[Item]:
@@ -1691,9 +1858,10 @@ def _classify_rest(c: Comp, staff: Staff):
         top_gap = abs(c.y0 - staff.lines[1])
         bottom_gap = abs(c.y1 - staff.lines[2])
         return ("whole rest", Fraction(1)) if top_gap < bottom_gap else ("half rest", Fraction(1, 2))
-    if c.w <= 1.6 * sp and not strokes(c, 0.55):
-        if c.h >= 2.4 * sp:
+    if c.w <= 1.6 * sp:
+        if (2.4 * sp <= c.h <= 4.2 * sp and c.y0 >= staff.top - 0.6 * sp and c.y1 <= staff.bottom + 0.6 * sp
+                and not strokes(c, 0.65)):
             return "quarter rest", Fraction(1, 4)
-        if 1.2 * sp <= c.h < 2.4 * sp:
+        if 1.2 * sp <= c.h < 2.4 * sp and not strokes(c, 0.55):
             return "eighth rest", Fraction(1, 8)
     return None

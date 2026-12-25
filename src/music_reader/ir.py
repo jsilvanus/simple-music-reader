@@ -107,6 +107,7 @@ class Measure:
     fine: bool = False
     key_fifths: Optional[int] = None
     clef: Optional[str] = None
+    meter: Optional["Meter"] = None
     divisio: Optional[str] = None
 
     @property
@@ -297,6 +298,7 @@ class PageInfo:
 class Score:
     metadata: dict = field(default_factory=dict)
     meter: Optional[Meter] = None
+    alt_meters: list[Meter] = field(default_factory=list)
     key: KeySignature = KeySignature()
     pages: list[PageInfo] = field(default_factory=list)
     voices: list[Voice] = field(default_factory=list)

@@ -666,3 +666,217 @@ def test_extract_volta_barlines_recovers_merged_repeat_bars():
     assert len(items) == 1
     assert items[0].bar_kind == ":|"
     assert used == {3, 4}
+
+
+def test_analyze_staff_rejects_barline_bounded_pocket_holes():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=10.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 15, 10, 35, 70, 400, np.ones((60, 20), bool))
+    bar = Comp(1, 200, 20, 202, 60, 80, np.ones((40, 2), bool))
+    # White pocket directly against left side of barline (inner x1 = 202.5 - 2.5 = 200 == bar.x0)
+    pocket = Head(195.0, 35.0, 187.5, 28.0, 202.5, 42.0, 0.6, True)
+    # Genuine standalone whole note well away from the barline
+    whole = Head(120.0, 40.0, 112.5, 33.0, 127.5, 47.0, 0.6, True)
+    r = analyze_staff(staff, [clef, bar], [], 1, 0, [pocket, whole], None, "top")
+    notes = [it for it in r.items if it.kind == "note"]
+    assert len(notes) == 1
+    assert abs(notes[0].x - 120.0) <= 1.0
+
+
+def test_key_signature_nxt_skips_offstaff_lyrics_and_preserves_first_accidental():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, analyze_staff
+    import music_reader.cv.symbols as cvsym
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    # Two key sharps (F#, C#) + a sharp belonging to the first note, with an off-staff lyric letter
+    # whose x0 lies between the accidental and the notehead.
+    sharp_mask = np.zeros((30, 9), dtype=bool)
+    sharp_mask[:, 1:3] = True
+    sharp_mask[:, 6:8] = True
+    sharp_mask[8:12, :] = True
+    sharp_mask[18:22, :] = True
+    k1 = Comp(1, 45, 5, 54, 35, int(sharp_mask.sum()), sharp_mask)
+    k2 = Comp(2, 56, 20, 65, 50, int(sharp_mask.sum()), sharp_mask)
+    acc = Comp(3, 88, 28, 97, 58, int(sharp_mask.sum()), sharp_mask)
+    lyric = Comp(4, 90, 92, 100, 104, 80, np.ones((12, 10), bool))  # off-staff below
+    note_mask = np.zeros((46, 12), dtype=bool)
+    note_mask[:, 9:11] = True
+    note_mask[36:46, 0:11] = True
+    note = Comp(5, 100, 9, 112, 55, int(note_mask.sum()), note_mask)
+    head = Head(105.0, 50.0, 100.0, 45.0, 111.0, 55.0, 1.0, False)
+
+    orig_find_heads = cvsym.find_heads
+    try:
+        cvsym.find_heads = lambda c, s: [head] if c.id == note.id else []
+        r = analyze_staff(staff, [clef, k1, k2, acc, lyric, note], [], 1, 0, [], None, "top")
+        assert r.key_fifths == 2
+        assert not r.time_sig_seen
+        notes = [it for it in r.items if it.kind == "note"]
+        assert len(notes) == 1
+        assert notes[0].accidental == "#"
+    finally:
+        cvsym.find_heads = orig_find_heads
+
+
+def test_find_holes_accepts_oval_whole_note_up_to_090_sp_and_rejects_rectangle():
+    import cv2
+    from music_reader.cv.symbols import find_holes
+
+    sp = 11.0
+    bw = np.zeros((80, 140), dtype=np.uint8)
+    # Oval whole-note white hole ~8x9 px (h=0.82*sp, fill~0.75) inside a thick black ring
+    cv2.ellipse(bw, (35, 40), (7, 7), 0, 0, 360, 255, -1)
+    cv2.ellipse(bw, (35, 40), (4, 4), 0, 0, 360, 0, -1)
+    # Rectangular 8x9 pocket (fill=1.0, h=0.82*sp) between two staff lines and vertical strokes
+    bw[30:51, 90:110] = 255
+    bw[36:45, 96:104] = 0
+
+    holes = find_holes(bw, sp)
+    assert len(holes) == 1
+    assert abs(holes[0].cx - 35.0) <= 1.5
+
+
+def test_is_dot_rejects_flat_slur_fragment_and_deduplicates_vertically_split_dots():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, _is_dot, analyze_staff
+    import music_reader.cv.symbols as cvsym
+
+    sp = 11.0
+    slur_frag = Comp(1, 100, 50, 105, 52, 10, np.ones((2, 5), bool))  # 5x2 flat fragment (aspect 2.5)
+    round_dot = Comp(2, 100, 50, 104, 54, 14, np.ones((4, 4), bool))
+    assert not _is_dot(slur_frag, sp)
+    assert _is_dot(round_dot, sp)
+
+    staff = NS(
+        index=0, lines=[20.0, 31.0, 42.0, 53.0, 64.0], spacing=sp,
+        top=20.0, bottom=64.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=44.0,
+        position=lambda y: (64.0 - y) / (sp / 2.0), y_of=lambda p: 64.0 - p * (sp / 2.0),
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    note_mask = np.zeros((40, 12), dtype=bool)
+    note_mask[:, 9:11] = True
+    note_mask[30:40, 0:11] = True
+    note = Comp(10, 100, 18, 112, 58, int(note_mask.sum()), note_mask)
+    head = Head(105.0, 53.0, 100.0, 48.0, 112.0, 58.0, 0.6, True)
+    # Two vertically stacked halves of one staff-line-split dot at x=119..123
+    d_top = Comp(11, 119, 48, 123, 51, 12, np.ones((3, 4), bool))
+    d_bot = Comp(12, 119, 52, 123, 56, 16, np.ones((4, 4), bool))
+    # Separate horizontal second dot for a genuine double-dotted test
+    d_second = Comp(13, 127, 50, 131, 54, 16, np.ones((4, 4), bool))
+
+    orig_find_heads = cvsym.find_heads
+    try:
+        cvsym.find_heads = lambda c, s: [head] if c.id == note.id else []
+        r1 = analyze_staff(staff, [clef, note, d_top, d_bot], [], 1, 0, [], None, "top")
+        n1 = [it for it in r1.items if it.kind == "note"][0]
+        assert n1.dots == 1
+
+        r2 = analyze_staff(staff, [clef, note, d_top, d_bot, d_second], [], 1, 0, [], None, "top")
+        n2 = [it for it in r2.items if it.kind == "note"][0]
+        assert n2.dots == 2
+    finally:
+        cvsym.find_heads = orig_find_heads
+
+
+def test_triplet_groups_rejects_lyric_letter_and_split_beam_groups():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Item, StaffResult, _triplet_groups
+
+    sp = 10.0
+    staff = NS(spacing=sp, lines=[20.0, 30.0, 40.0, 50.0, 60.0], top=20.0, bottom=60.0)
+    res = StaffResult(staff)
+    # Case 1: 3 beamed eighths sharing comp=10, but digit '3' sits inside a lyric word (adjacent letter at x=108..116)
+    n1 = Item("note", 100.0, (95, 45, 105, 55), 0.9, 10, pos=2, duration=None, flags=1)
+    n2 = Item("note", 120.0, (115, 45, 125, 55), 0.9, 10, pos=2, duration=None, flags=1)
+    n3 = Item("note", 140.0, (135, 45, 145, 55), 0.9, 10, pos=2, duration=None, flags=1)
+    digit = Comp(20, 117, 92, 125, 106, 60, np.ones((14, 8), bool))
+    neighbor_letter = Comp(21, 107, 92, 115, 106, 60, np.ones((14, 8), bool))
+    groups = _triplet_groups([n1, n2, n3], [digit], [], sp, lambda c: 1, res, content=[digit, neighbor_letter])
+    assert groups == []
+
+    # Case 2: isolated digit '3', but the 3 eighth notes span two separate beam components (comp 10 and comp 11)
+    n3_other = Item("note", 140.0, (135, 45, 145, 55), 0.9, 11, pos=2, duration=None, flags=1)
+    groups2 = _triplet_groups([n1, n2, n3_other], [digit], [], sp, lambda c: 1, res, content=[digit])
+    assert groups2 == []
+
+
+def test_extract_merged_accidental_separates_sharp_from_slur():
+    from music_reader.cv.symbols import Comp, _extract_merged_accidental
+
+    sp = 11.0
+    # 40x34 component: sharp at x=25..34, y=0..32 connected at bottom to thin curved slur at x=0..38, y=28..33
+    m = np.zeros((34, 40), dtype=bool)
+    m[0:32, 27:29] = True   # left sharp leg
+    m[0:32, 31:33] = True   # right sharp leg
+    m[8:12, 25:35] = True   # upper crossbar
+    m[19:23, 25:35] = True  # lower crossbar
+    m[31:33, 2:36] = True   # thin slur touching bottom of sharp legs
+    c = Comp(132, 581, 218, 621, 252, int(m.sum()), m)
+    res = _extract_merged_accidental(c, sp)
+    assert res is not None
+    kind, sub = res
+    assert kind == "#"
+    assert 0.5 * sp <= sub.w <= 1.8 * sp
+
+
+def test_classify_rest_accepts_quarter_rest_with_058_vertical_run():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _classify_rest
+
+    sp = 11.0
+    staff = NS(spacing=sp, lines=[20.0, 31.0, 42.0, 53.0, 64.0], top=20.0, bottom=64.0)
+    # 11x33 quarter rest whose zigzag middle has a 19px (0.576*h) vertical run in one column
+    m = np.zeros((33, 11), dtype=bool)
+    m[0:10, 2:5] = True
+    m[8:27, 5:6] = True  # 19px run (57.6% of h)
+    m[24:33, 6:9] = True
+    c = Comp(1, 100, 26, 111, 59, int(m.sum()), m)
+    r = _classify_rest(c, staff)
+    assert r is not None and r[0] == "quarter rest"
+
+    # A tall 6.5*sp two-voice half-note component (up-stem + down-stem) must NOT be classified as a rest
+    m_tall = np.zeros((72, 12), dtype=bool)
+    m_tall[0:32, 9:11] = True
+    m_tall[30:42, 0:12] = True
+    m_tall[40:72, 1:3] = True
+    c_tall = Comp(2, 140, 8, 152, 80, int(m_tall.sum()), m_tall)
+    assert _classify_rest(c_tall, staff) is None
+
+
+def test_read_time_block_reads_dual_alternating_meter():
+    from PIL import Image, ImageDraw, ImageFont
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _read_time_block
+
+    sp = 16.0
+    staff = NS(spacing=sp, lines=[20.0, 36.0, 52.0, 68.0, 84.0], top=20.0, bottom=84.0, thickness=1.5)
+    # Render side-by-side 2/2 and 3/2 in a 64px-tall canvas centered on staff.lines[2]=52
+    pil = Image.new("L", (56, 64), 0)
+    draw = ImageDraw.Draw(pil)
+    f = ImageFont.load_default(30)
+    draw.text((4, -2), "2", fill=255, font=f)
+    draw.text((4, 30), "2", fill=255, font=f)
+    draw.text((32, -2), "3", fill=255, font=f)
+    draw.text((32, 30), "2", fill=255, font=f)
+    canvas = np.array(pil)
+    left_mask = canvas[:, :26] > 127
+    right_mask = canvas[:, 28:54] > 127
+    c1 = Comp(1, 80, 20, 106, 84, int(left_mask.sum()), left_mask)
+    c2 = Comp(2, 108, 20, 134, 84, int(right_mask.sum()), right_mask)
+    read = _read_time_block([c1, c2], 0, 70.0, staff)
+    assert read is not None
+    assert read[0] == "2/2+3/2"

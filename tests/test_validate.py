@@ -75,3 +75,29 @@ def test_reconcile_meter_from_measures_in_classical():
     # Test infer_meter directly on these 6 measures
     from music_reader.assemble import infer_meter
     assert str(infer_meter(measures)) == '6/4'
+
+
+def test_validate_allows_alternating_alt_meters():
+    voice = Voice("1", measures=[
+        Measure(0, [n("C4", "1/2")]),  # pickup completing final 1/2 to 2/2 (1)
+        Measure(1, [n("D4", "1/2"), n("E4", "1/2")]),  # 2/2
+        Measure(2, [n("F4", "1/2"), n("G4", "1/2"), n("A4", "1/2")]),  # 3/2
+        Measure(3, [n("G4", "1/2")]),
+    ])
+    score = Score(meter=Meter(2, 2), alt_meters=[Meter(3, 2)], voices=[voice])
+    assert validate(score) == []
+    # A bar holding 2 (> 3/2) is still flagged MEASURE_OVERFULL
+    score.melody.measures.insert(2, Measure(2, [n("C4", "1"), n("D4", "1")]))
+    for idx, m in enumerate(score.melody.measures):
+        m.index = idx
+    assert "MEASURE_OVERFULL" in codes(score)
+
+
+def test_validate_tracks_mid_staff_measure_meter_changes():
+    voice = Voice("1", measures=[
+        Measure(0, [n("C4", "1")]),  # 4/4
+        Measure(1, [n("D4", "1/2"), n("E4", "1/2"), n("F4", "1/2")], meter=Meter(6, 4)),  # 6/4
+        Measure(2, [n("G4", "1")], meter=Meter(4, 4)),  # back to 4/4
+    ])
+    score = Score(meter=Meter(4, 4), voices=[voice])
+    assert validate(score) == []

@@ -38,6 +38,7 @@ class ClassicalBackend:
         chosen: list[int] = []
         time_sig_seen = False
         detected_meters: list[str] = []
+        detected_alt_meters: list[str] = []
         pages = options.pages or list(range(1, len(doc) + 1))
         for pno in pages:
             if not 1 <= pno <= len(doc):
@@ -66,6 +67,8 @@ class ClassicalBackend:
                 time_sig_seen |= res.time_sig_seen
                 if res.time_signature is not None:
                     detected_meters.append(res.time_signature)
+                    if not detected_alt_meters and res.alt_time_signatures:
+                        detected_alt_meters.extend(res.alt_time_signatures)
                 if res.key_fifths is not None:
                     key_candidates.append((res.key_fifths, pno, si))
                 selected.append((res, pno, si))
@@ -108,7 +111,13 @@ class ClassicalBackend:
                         f"key signature changes between systems ({first} to {f} fifths)", Source(pno, None, si)))
                     break
             score.key = KeySignature(first, inferred=True)
-        voice = build_voice(selected, score.key, score.diagnostics, allow_key_changes=not bool(options.key))
+        voice = build_voice(
+            selected,
+            score.key,
+            score.diagnostics,
+            allow_key_changes=not bool(options.key),
+            allow_meter_changes=not bool(options.meter),
+        )
         if not options.key:
             inferred_mode = infer_key_mode(score.key.fifths, voice)
             score.key = KeySignature(score.key.fifths, inferred_mode, inferred=True)
@@ -130,11 +139,13 @@ class ClassicalBackend:
             score.meter_source = "option"
         elif detected_meters:
             score.meter = Meter.parse(detected_meters[0])
+            score.alt_meters = [Meter.parse(m) for m in detected_alt_meters]
             score.meter_source = "printed"
+            allowed_durs = {score.meter.measure_duration} | {am.measure_duration for am in score.alt_meters}
             bars = infer_meter(score.voices[0].measures)
-            if bars is not None and bars.measure_duration != score.meter.measure_duration:
+            if bars is not None and bars.measure_duration not in allowed_durs:
                 matching_bars = sum(1 for m in score.voices[0].measures if m.events and m.duration == bars.measure_duration)
-                matching_printed = sum(1 for m in score.voices[0].measures if m.events and m.duration == score.meter.measure_duration)
+                matching_printed = sum(1 for m in score.voices[0].measures if m.events and m.duration in allowed_durs)
                 total_bars = sum(1 for m in score.voices[0].measures if m.events)
                 if total_bars >= 4 and matching_printed <= 1 and (
                     matching_bars >= 0.6 * total_bars
