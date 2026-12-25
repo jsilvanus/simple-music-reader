@@ -101,3 +101,27 @@ def test_validate_tracks_mid_staff_measure_meter_changes():
     ])
     score = Score(meter=Meter(4, 4), voices=[voice])
     assert validate(score) == []
+
+
+def test_validate_marks_unbarred_chorale_as_unbarred_score_not_overfull():
+    # Unbarred 2/2 chorale: 1/4 pickup + two long unbarred sections (15/4 and 33/4)
+    voice = Voice("1", measures=[
+        Measure(0, [n("C4", "1/4")]),
+        Measure(1, [n("D4", "1/4")] * 15),
+        Measure(2, [n("E4", "1/4")] * 33),
+    ])
+    score = Score(meter=Meter(2, 2), voices=[voice])
+    diags = validate(score)
+    assert not any(d.severity == "error" for d in diags)
+    assert any(d.code == "UNBARRED_SCORE" for d in diags)
+
+
+def test_infer_dual_meters_reconciles_alternating_bars():
+    from music_reader.backends.classical import _infer_dual_meters
+
+    bars = [Measure(i, [n("C4", "1/2"), n("D4", "1/2")]) for i in range(7)] + [
+        Measure(7 + i, [n("C4", "1/2"), n("D4", "1/2"), n("E4", "1/2")]) for i in range(6)
+    ]
+    pair = _infer_dual_meters(bars)
+    assert pair is not None
+    assert {pair[0].measure_duration, pair[1].measure_duration} == {F(1, 1), F(3, 2)}

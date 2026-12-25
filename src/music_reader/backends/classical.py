@@ -4,6 +4,9 @@ Deterministic, runs locally, no ML. See OMR.md for what it can and cannot read.
 """
 from __future__ import annotations
 
+from collections import Counter
+from fractions import Fraction
+
 import cv2
 import numpy as np
 
@@ -37,6 +40,7 @@ class ClassicalBackend:
         scored_systems = 0
         chosen: list[int] = []
         time_sig_seen = False
+        dual_time_sig_seen = False
         detected_meters: list[str] = []
         detected_alt_meters: list[str] = []
         pages = options.pages or list(range(1, len(doc) + 1))
@@ -65,6 +69,7 @@ class ClassicalBackend:
                 score.diagnostics.extend(res.diagnostics)
                 dbg.marks.extend(res.marks)
                 time_sig_seen |= res.time_sig_seen
+                dual_time_sig_seen |= res.dual_time_sig_seen
                 if res.time_signature is not None:
                     detected_meters.append(res.time_signature)
                     if not detected_alt_meters and res.alt_time_signatures:
@@ -141,20 +146,49 @@ class ClassicalBackend:
             score.meter = Meter.parse(detected_meters[0])
             score.alt_meters = [Meter.parse(m) for m in detected_alt_meters]
             score.meter_source = "printed"
+            measures_ne = [m for m in score.voices[0].measures if m.events]
+            total_bars = len(measures_ne)
+            # First check dual-meter reconciliation when a side-by-side dual time signature was seen
+            dual_reconciled = False
+            if (dual_time_sig_seen or score.alt_meters) and total_bars >= 6:
+                pair = _infer_dual_meters(measures_ne)
+                if pair is not None:
+                    d_pair = {pair[0].measure_duration, pair[1].measure_duration}
+                    p_durs = {score.meter.measure_duration} | {am.measure_duration for am in score.alt_meters}
+                    if d_pair != p_durs:
+                        cov_pair = sum(1 for m in measures_ne if m.duration in d_pair)
+                        cov_printed = sum(1 for m in measures_ne if m.duration in p_durs)
+                        if cov_pair >= 0.80 * total_bars and cov_pair >= cov_printed + 3:
+                            score.diagnostics.append(Diagnostic("TIME_SIGNATURE_MISMATCH", "warning",
+                                f"the printed dual time signature was read as {score.meter} "
+                                f"{' '.join(str(a) for a in score.alt_meters)} but {cov_pair}/{total_bars} measures hold "
+                                f"{pair[0]} / {pair[1]}; corrected to {pair[0]} {pair[1]}"))
+                            score.meter = pair[0]
+                            score.alt_meters = [pair[1]]
+                            score.meter_source = "reconciled"
+                            dual_reconciled = True
             allowed_durs = {score.meter.measure_duration} | {am.measure_duration for am in score.alt_meters}
             bars = infer_meter(score.voices[0].measures)
-            if bars is not None and bars.measure_duration not in allowed_durs:
-                matching_bars = sum(1 for m in score.voices[0].measures if m.events and m.duration == bars.measure_duration)
-                matching_printed = sum(1 for m in score.voices[0].measures if m.events and m.duration in allowed_durs)
-                total_bars = sum(1 for m in score.voices[0].measures if m.events)
+            if not dual_reconciled and bars is not None and bars.measure_duration not in allowed_durs:
+                interior = measures_ne[1:-1] if total_bars >= 4 else measures_ne
+                pickup_pair = (
+                    total_bars >= 4
+                    and measures_ne[0].duration < bars.measure_duration
+                    and measures_ne[0].duration + measures_ne[-1].duration == bars.measure_duration
+                )
+                check_bars = interior if pickup_pair else measures_ne
+                matching_bars = sum(1 for m in check_bars if m.duration == bars.measure_duration)
+                matching_printed = sum(1 for m in check_bars if m.duration in allowed_durs)
+                n_check = len(check_bars)
                 if total_bars >= 4 and matching_printed <= 1 and (
-                    matching_bars >= 0.6 * total_bars
-                    or (matching_printed == 0 and matching_bars >= max(4, 0.45 * total_bars))
+                    matching_bars >= 0.6 * n_check
+                    or (matching_printed == 0 and matching_bars >= max(4, 0.45 * n_check))
                 ):
                     score.diagnostics.append(Diagnostic("TIME_SIGNATURE_MISMATCH", "warning",
-                        f"the printed time signature was read as {score.meter} but {matching_bars}/{total_bars} measures hold "
+                        f"the printed time signature was read as {score.meter} but {matching_bars}/{n_check} measures hold "
                         f"{bars.measure_duration} (as {bars}); corrected to {bars}"))
                     score.meter = Meter(bars.numerator, bars.denominator, inferred=True)
+                    score.alt_meters = []
                     score.meter_source = "reconciled"
                 else:
                     score.diagnostics.append(Diagnostic("TIME_SIGNATURE_MISMATCH", "warning",
@@ -167,12 +201,21 @@ class ClassicalBackend:
             score.meter = None
             score.meter_source = None
         else:
-            score.meter = infer_meter(score.voices[0].measures)
-            score.meter_source = "inferred"
-            if score.meter is not None:
-                what = "a time signature was seen but its digits are not read" if time_sig_seen else "no time signature was found"
+            measures_ne = [m for m in score.voices[0].measures if m.events]
+            dual_pair = _infer_dual_meters(measures_ne) if dual_time_sig_seen and len(measures_ne) >= 6 else None
+            if dual_pair is not None:
+                score.meter = dual_pair[0]
+                score.alt_meters = [dual_pair[1]]
+                score.meter_source = "inferred"
                 score.diagnostics.append(Diagnostic("METER_INFERRED", "warning",
-                    f"{what}; meter {score.meter} inferred from the measure lengths (use --meter to set it)"))
+                    f"a dual time signature was seen but its digits are not read; meters {dual_pair[0]} / {dual_pair[1]} inferred from the measure lengths"))
+            else:
+                score.meter = infer_meter(score.voices[0].measures)
+                score.meter_source = "inferred"
+                if score.meter is not None:
+                    what = "a time signature was seen but its digits are not read" if time_sig_seen else "no time signature was found"
+                    score.diagnostics.append(Diagnostic("METER_INFERRED", "warning",
+                        f"{what}; meter {score.meter} inferred from the measure lengths (use --meter to set it)"))
         score.diagnostics.extend(validate(score))
         return result
 
@@ -541,3 +584,31 @@ def _select_melody_staff(group: list[cvsym.StaffResult], lyric_densities: list[f
     if ranked[0][0] - ranked[1][0] < AMBIGUITY_MARGIN:
         return 0, "ambiguous"
     return ranked[0][2], "scored"
+
+
+def _meter_from_duration(d: Fraction) -> Meter | None:
+    if not (Fraction(1, 2) <= d <= Fraction(3, 2)):
+        return None
+    if d.denominator in (1, 2, 4):
+        return Meter(int(d * 4), 4, inferred=True)
+    if d.denominator == 8:
+        return Meter(d.numerator, 8, inferred=True)
+    return None
+
+
+def _infer_dual_meters(measures: list) -> tuple[Meter, Meter] | None:
+    """When a score with a dual printed time signature cleanly alternates between two standard bar durations,
+    return both meters (primary, alternate)."""
+    durs = [m.duration for m in measures if m.events]
+    if len(durs) < 6:
+        return None
+    counts = Counter(durs).most_common(2)
+    if len(counts) < 2:
+        return None
+    (d1, c1), (d2, c2) = counts
+    if c2 < 2 or (c1 + c2) < 0.75 * len(durs):
+        return None
+    m1, m2 = _meter_from_duration(d1), _meter_from_duration(d2)
+    if m1 is None or m2 is None:
+        return None
+    return m1, m2

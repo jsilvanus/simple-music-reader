@@ -880,3 +880,195 @@ def test_read_time_block_reads_dual_alternating_meter():
     read = _read_time_block([c1, c2], 0, 70.0, staff)
     assert read is not None
     assert read[0] == "2/2+3/2"
+
+
+def test_is_tick_barline_detects_mensurstrich_above_top_line():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _is_tick_barline
+
+    sp = 11.0
+    staff = NS(spacing=sp, top=17.0, bottom=61.0, height=44.0)
+    # 2x22 vertical stroke straddling staff.top=17 (y=7..29): valid tick barline
+    tick = Comp(1, 166, 7, 168, 29, 44, np.ones((22, 2), bool))
+    assert _is_tick_barline(tick, staff)
+    # Too tall / stem-like reaching deep into staff (y=7..45): not a tick barline
+    stem = Comp(2, 200, 7, 202, 45, 76, np.ones((38, 2), bool))
+    assert not _is_tick_barline(stem, staff)
+
+
+def test_is_common_time_accepts_bold_c_opening_below_056h():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _is_common_time
+
+    sp = 11.2
+    staff = NS(spacing=sp, lines=[22.7, 34.0, 45.0, 56.5, 67.5])
+    # Bold C (24x19) whose upper right bulb reaches row 12 (0.50*h) and is open below (rows 13..20)
+    m = np.zeros((24, 19), dtype=bool)
+    m[0:21, 0:6] = True       # thick left spine
+    m[0:3, 2:17] = True       # top arch
+    m[19:21, 3:16] = True     # bottom arch
+    m[3:13, 11:18] = True     # upper-right bulb ending at row 12
+    m[13:19, 17:19] = True    # 2px serif tail along far right; interior cols 6..14 are empty
+    c = Comp(1, 95, 34, 114, 58, int(m.sum()), m)
+    assert _is_common_time(c, staff)
+
+
+def test_read_time_block_merges_split_common_and_cut_time_across_offstaff_lyrics():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _read_time_block
+
+    sp = 11.2
+    staff = NS(spacing=sp, lines=[22.7, 34.0, 45.0, 56.5, 67.5], top=22.7, bottom=67.5, thickness=1.5)
+    # Split bold C (left spine + right bulb) with an off-staff lyric interleaved by x0
+    m = np.zeros((24, 19), dtype=bool)
+    m[0:21, 0:6] = True
+    m[0:3, 2:17] = True
+    m[19:21, 3:16] = True
+    m[3:13, 11:18] = True
+    c_left = Comp(1, 84, 34, 94, 58, int(m[:, :10].sum()), m[:, :10])
+    lyric = Comp(2, 88, 102, 96, 116, 80, np.ones((14, 8), bool))  # off-staff below
+    c_right = Comp(3, 95, 34, 103, 58, int(m[:, 11:].sum()), m[:, 11:])
+    read = _read_time_block([c_left, lyric, c_right], 0, 70.0, staff)
+    assert read is not None
+    assert read[0] == "4/4"
+    assert read[5] == 3  # spans through index 2 (c_right)
+
+    # Split cut time C| (left arc + vertical slash + right tip)
+    cm = np.zeros((34, 18), dtype=bool)
+    cm[6:28, 0:4] = True     # left spine
+    cm[5:8, 2:15] = True     # top arch
+    cm[26:29, 2:15] = True   # bottom arch
+    cm[0:34, 8:10] = True    # central vertical slash
+    cm[8:13, 13:17] = True   # top-right tip
+    p1 = Comp(10, 99, 28, 106, 62, int(cm[:, :7].sum()), cm[:, :7])
+    p2 = Comp(11, 106, 28, 109, 62, int(cm[:, 7:10].sum()), cm[:, 7:10])
+    p3 = Comp(12, 110, 28, 117, 62, int(cm[:, 11:].sum()), cm[:, 11:])
+    read_cut = _read_time_block([p1, p2, p3], 0, 85.0, staff)
+    assert read_cut is not None
+    assert read_cut[0] == "2/2"
+
+
+def test_read_time_block_rejects_single_quarter_rest():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _read_time_block
+
+    sp = 11.0
+    staff = NS(spacing=sp, lines=[20.0, 31.0, 42.0, 53.0, 64.0], top=20.0, bottom=64.0, thickness=1.5)
+    # Zigzag quarter rest (11x34, 3.1*sp tall) right after a barline
+    m = np.zeros((34, 11), dtype=bool)
+    m[0:10, 2:5] = True
+    m[8:26, 5:6] = True
+    m[24:34, 6:9] = True
+    qrest = Comp(1, 100, 25, 111, 59, int(m.sum()), m)
+    assert _read_time_block([qrest], 0, 90.0, staff) is None
+
+
+def test_extract_embedded_sharps_removes_sharp_inside_beamed_component():
+    from music_reader.cv.symbols import Comp, Head, _extract_embedded_sharps
+
+    sp = 11.0
+    # 66x68 beamed component containing two solid noteheads (x=0..12, x=52..65) and an embedded sharp at x=40..49
+    m = np.zeros((68, 66), dtype=bool)
+    m[0:5, 10:64] = True     # beam
+    m[0:50, 10:12] = True    # left stem
+    m[40:50, 0:12] = True    # left head
+    m[0:56, 63:65] = True    # right stem
+    m[45:56, 53:65] = True   # right head
+    # Embedded sharp at x=40..49, y=34..66
+    m[34:66, 41:43] = True
+    m[34:66, 46:48] = True
+    m[43:47, 40:50] = True
+    m[54:58, 40:50] = True
+    c = Comp(5, 140, 11, 206, 79, int(m.sum()), m)
+    h_left = Head(146.0, 56.0, 140.0, 51.0, 152.0, 61.0, 1.0, False)
+    h_sharp_top = Head(185.0, 58.0, 180.0, 54.0, 190.0, 63.0, 0.65, True)
+    h_sharp_bot = Head(185.0, 68.0, 180.0, 63.0, 190.0, 74.0, 0.82, False)
+    h_right = Head(199.0, 61.0, 193.0, 56.0, 205.0, 67.0, 1.0, False)
+    out = _extract_embedded_sharps(c, [h_left, h_sharp_top, h_sharp_bot, h_right], sp)
+    assert out is not None
+    kept, accs = out
+    assert len(kept) == 2
+    assert len(accs) == 1 and accs[0][0] == "#"
+
+
+def test_split_accidental_merges_across_interleaved_offstaff_lyric():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, analyze_staff
+    import music_reader.cv.symbols as cvsym
+
+    sp = 11.0
+    staff = NS(
+        index=0, lines=[20.0, 31.0, 42.0, 53.0, 64.0], spacing=sp,
+        top=20.0, bottom=64.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=44.0,
+        position=lambda y: (64.0 - y) / (sp / 2.0), y_of=lambda p: 64.0 - p * (sp / 2.0),
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    # Split sharp at x=150..154 and x=155..160 with an off-staff lyric at x=152..162 in between
+    m_l = np.zeros((35, 4), dtype=bool)
+    m_l[:, 1:3] = True
+    m_l[9:13, :] = True
+    m_l[21:25, :] = True
+    m_r = np.zeros((35, 5), dtype=bool)
+    m_r[:, 1:3] = True
+    m_r[9:13, :] = True
+    m_r[21:25, :] = True
+    s_left = Comp(1, 150, 25, 154, 60, int(m_l.sum()), m_l)
+    lyric = Comp(2, 152, 95, 162, 108, 90, np.ones((13, 10), bool))
+    s_right = Comp(3, 155, 25, 160, 60, int(m_r.sum()), m_r)
+    note_m = np.zeros((44, 12), dtype=bool)
+    note_m[:, 9:11] = True
+    note_m[34:44, 0:11] = True
+    note = Comp(4, 164, 10, 176, 54, int(note_m.sum()), note_m)
+    head = Head(169.0, 47.0, 164.0, 42.0, 175.0, 53.0, 1.0, False)
+
+    orig_find_heads = cvsym.find_heads
+    try:
+        cvsym.find_heads = lambda c, s: [head] if c.id == note.id else []
+        r = analyze_staff(staff, [clef, s_left, lyric, s_right, note], [], 1, 0, [], None, "top")
+        notes = [it for it in r.items if it.kind == "note"]
+        assert len(notes) == 1
+        assert notes[0].accidental == "#"
+    finally:
+        cvsym.find_heads = orig_find_heads
+
+
+def test_hole_owner_prefers_stemmed_component_in_two_voice_chord():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    # Upper-voice stem up (smaller area) touching E4 hole at cy=60
+    up_m = np.zeros((37, 10), dtype=bool)
+    up_m[:, 8:10] = True
+    up_comp = Comp(1, 150, 26, 160, 63, int(up_m.sum()), up_m)
+    # Lower-voice stem down (larger area, starting below E4 at y=70) overlapping E4 bbox slightly
+    dn_m = np.zeros((42, 12), dtype=bool)
+    dn_m[10:, 0:3] = True
+    dn_comp = Comp(2, 148, 60, 160, 102, int(dn_m.sum()), dn_m)
+    hole = Head(154.0, 60.0, 148.0, 55.0, 160.0, 65.0, 0.6, True)
+    r = analyze_staff(staff, [clef, up_comp, dn_comp], [], 1, 0, [hole], None, "top")
+    notes = [it for it in r.items if it.kind == "note"]
+    assert len(notes) == 1
+    assert notes[0].stem == "up"
+    assert notes[0].duration == __import__("fractions").Fraction(1, 2)
+
+
+def test_count_flags_finds_outer_flag_hook_at_070_sp():
+    from music_reader.cv.symbols import Comp, Head, _count_flags
+
+    sp = 11.0
+    # Downward-stemmed eighth note whose flag inner curve was grazed by a staff line,
+    # leaving a 5px vertical hook at dx=+0.70*sp (x=8) near y_tip=44
+    m = np.zeros((45, 14), dtype=bool)
+    m[0:12, 0:12] = True    # notehead at top
+    m[0:45, 0:2] = True     # downward stem at x=0..1
+    m[30:35, 7:10] = True   # outer flag hook at dx=0.65..0.80*sp
+    c = Comp(1, 100, 100, 114, 145, int(m.sum()), m)
+    h = Head(106.0, 106.0, 100.0, 100.0, 112.0, 112.0, 1.0, False)
+    assert _count_flags(c, h, "down", (100, 144), sp) == 1

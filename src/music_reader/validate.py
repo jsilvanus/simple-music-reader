@@ -20,28 +20,46 @@ def validate(score: Score) -> list[Diagnostic]:
         if score.notation != "chant":
             out.append(Diagnostic("NO_METER", "warning", "no time signature known; durations are not checked"))
     else:
-        active_meter = score.meter
-        use_alts = bool(score.alt_meters)
-        last = len(voice.measures) - 1
-        for m in voice.measures:
-            if m.meter is not None:
-                active_meter = m.meter
-                use_alts = False
-            md = active_meter.measure_duration
-            allowed = [md] + ([am.measure_duration for am in score.alt_meters] if use_alts else [])
-            max_md = max(allowed)
-            d = m.duration
-            if not m.events:
-                out.append(Diagnostic("EMPTY_MEASURE", "warning", "measure has no events", m.source, m.index))
-            elif d in allowed:
-                pass
-            elif d > max_md:
-                out.append(Diagnostic("MEASURE_OVERFULL", "error", f"measure holds {d} but meter {active_meter} allows {max_md}", m.source, m.index))
-            else:
-                pickup_ok = m.index == 0 and last > 0 and any(voice.measures[last].duration + d == a for a in allowed)
-                final_ok = m.index == last and any(_pickup_partner(voice, a) for a in allowed)
-                if not (pickup_ok or final_ok):
-                    out.append(Diagnostic("MEASURE_INCOMPLETE", "warning", f"measure holds {d} but meter {active_meter} expects {md}", m.source, m.index))
+        non_empty = [m for m in voice.measures if m.events]
+        init_allowed = [score.meter.measure_duration] + [am.measure_duration for am in score.alt_meters]
+        init_max = max(init_allowed)
+        init_min = min(init_allowed)
+        non_pickup = [m for m in non_empty if not (m.index == 0 and m.duration < init_min)]
+        total_events = sum(len(m.events) for m in non_empty)
+        unbarred = (
+            len(non_empty) <= 5
+            and total_events >= 12
+            and bool(non_pickup)
+            and all(m.meter is None for m in non_empty)
+            and all(m.duration not in init_allowed for m in non_empty)
+            and all(m.duration >= 3 * init_max for m in non_pickup)
+        )
+        if unbarred:
+            out.append(Diagnostic("UNBARRED_SCORE", "info",
+                                  f"score has no regular measure barlines ({len(non_empty)} long section(s)); measure lengths are not checked against {score.meter}"))
+        else:
+            active_meter = score.meter
+            use_alts = bool(score.alt_meters)
+            last = len(voice.measures) - 1
+            for m in voice.measures:
+                if m.meter is not None:
+                    active_meter = m.meter
+                    use_alts = False
+                md = active_meter.measure_duration
+                allowed = [md] + ([am.measure_duration for am in score.alt_meters] if use_alts else [])
+                max_md = max(allowed)
+                d = m.duration
+                if not m.events:
+                    out.append(Diagnostic("EMPTY_MEASURE", "warning", "measure has no events", m.source, m.index))
+                elif d in allowed:
+                    pass
+                elif d > max_md:
+                    out.append(Diagnostic("MEASURE_OVERFULL", "error", f"measure holds {d} but meter {active_meter} allows {max_md}", m.source, m.index))
+                else:
+                    pickup_ok = m.index == 0 and last > 0 and any(voice.measures[last].duration + d == a for a in allowed)
+                    final_ok = m.index == last and any(_pickup_partner(voice, a) for a in allowed)
+                    if not (pickup_ok or final_ok):
+                        out.append(Diagnostic("MEASURE_INCOMPLETE", "warning", f"measure holds {d} but meter {active_meter} expects {md}", m.source, m.index))
     prev = None
     for e in voice.events():
         if e.confidence < LOW_CONFIDENCE:
