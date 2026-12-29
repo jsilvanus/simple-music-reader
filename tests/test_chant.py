@@ -727,3 +727,119 @@ def test_chant_short_ledger_small_hollow_tenor_flat_scoping_and_confidence():
     voice = build_voice([(sr, 1, 0)], KeySignature(), [])
     notes = list(voice.events())
     assert [str(n.pitch) for n in notes] == ["B2", "G3", "A3", "Bb3"]
+
+
+def test_4line_staves_never_grouped_and_ledger_clamped_to_midpoints():
+    sp = 16
+    img = _blank_page(w=600, h=260)
+    # Dark scanned-book gutter bar to the left of both 4-line staves
+    cv2.rectangle(img, (20, 20), (32, 240), 0, -1)
+    lines1 = _draw_staff(img, x0=50, x1=550, y0=40, n_lines=4, sp=sp, thickness=1)
+    lines2 = _draw_staff(img, x0=50, x1=550, y0=148, n_lines=4, sp=sp, thickness=1)
+    # High ledger line above Staff 2 (pos = +8 on Staff 2; within 5*sp below Staff 1!)
+    y_led2 = int(round(lines2[0] - sp))
+    cv2.line(img, (180, y_led2), (206, y_led2), 0, 2)
+    _draw_c_clef(img, 70, lines2[0], sp=sp)
+    _draw_punctum(img, 193, y_led2, sp=sp)
+
+    bw = cvstaff.binarize(img)
+    staves, mask = cvstaff.detect_staves(bw, line_count=4)
+    assert len(staves) == 2
+    systems = cvstaff.group_systems(staves, bw)
+    assert len(systems) == 2  # 4-line staves must NEVER merge into a multi-staff system
+
+    res = cvstaff.remove_staff_lines(bw, staves, mask)
+    res, ledgers = cvstaff.remove_ledger_lines(res, staves)
+    assert any(l.staff == staves[1].uid for l in ledgers)
+    assert not any(l.staff == staves[0].uid and abs(l.y - y_led2) <= 4 for l in ledgers)
+
+
+def test_liber_usualis_merged_f3_bisected_c_clef_and_key_flat():
+    sp = 16.0
+    lines = [70.0, 86.0, 102.0, 118.0]
+    staff = cvstaff.Staff(lines, 40, 540, sp, 2.0, n_lines=4)
+
+    # 1. Compact merged GregorioTeX f3 clef (w = 1.06*sp, centered left square + right C-clef)
+    fm = np.zeros((28, 17), dtype=bool)
+    fm[10:19, 0:8] = True   # centered left head on line 3 (y=86)
+    fm[0:9, 9:17] = True    # upper-right square
+    fm[19:28, 9:17] = True  # lower-right square
+    fm[8:20, 8:10] = True   # connecting spine
+    f3_c = cvsym.Comp(1, 42, 72, 59, 100, int(fm.sum()), fm)
+    assert cvchant.detect_chant_clef(f3_c, staff, sp) == "f3"
+
+    # 2. Vintage-scanned c4 clef bisected horizontally by a 3px residual staff line
+    cm = np.zeros((32, 10), dtype=bool)
+    cm[:, 0:3] = True       # left vertical spine
+    cm[0:11, :] = True      # top arm
+    cm[21:32, :] = True     # bottom arm
+    cm[15:18, :] = True     # 3px residual staff line across middle gap (leaving open rows 11..14 & 18..20)
+    c4_c = cvsym.Comp(2, 42, 54, 52, 86, int(cm.sum()), cm)
+    assert cvchant.detect_chant_clef(c4_c, staff, sp) == "c4"
+
+    # 3. Compact GregorioTeX flat (h = 1.19*sp) right after header clef sets key_fifths = -1
+    bm = np.zeros((19, 8), dtype=bool)
+    bm[:, 0] = True          # left stem
+    bm[10:19, 1:8] = True    # bowl
+    bm[12:17, 2:6] = False   # hollow interior of bowl
+    flat_c = cvsym.Comp(3, 58, 65, 66, 84, int(bm.sum()), bm)
+    # Punctum on B3 (space between line 4 and line 3, y=78) after a major divisio
+    bar_c = cvsym.Comp(4, 100, 70, 102, 118, 96, np.ones((48, 2), dtype=bool))
+    p_b3 = cvsym.Comp(5, 140, 74, 149, 83, 81, np.ones((9, 9), dtype=bool))
+    sr = cvchant.analyze_chant_staff(staff, [c4_c, flat_c, bar_c, p_b3], [], 1, 0)
+    assert sr.clef == "c4" and sr.key_fifths == -1
+    voice = build_voice([(sr, 1, 0)], KeySignature(), [])
+    notes = list(voice.events())
+    assert [str(n.pitch) for n in notes] == ["Bb3"]
+
+
+def test_clivis_third_order_quilisma_pes_trailing_custos_and_minor_divisio():
+    sp = 16.0
+    # 1. Clivis of a 3rd (horizontal offset ~0.50*sp, vertical drop 1.0*sp): MUST be upper before lower!
+    cm = np.zeros((28, 17), dtype=bool)
+    cm[0:9, 0:8] = True     # upper-left head
+    cm[8:26, 0] = True      # left descending tail
+    cm[8:17, 7] = True      # connecting stem
+    cm[15:24, 8:17] = True  # lower-right head (a 3rd below!)
+    cliv3 = cvsym.Comp(1, 100, 70, 117, 98, int(cm.sum()), cm)
+    h_cliv3 = cvchant.find_chant_heads(cliv3, sp)
+    assert len(h_cliv3) == 2
+    assert [k for _, k in h_cliv3] == ["clivis", "clivis"]
+    assert h_cliv3[0][0].cy < h_cliv3[1][0].cy
+
+    # 2. Quilisma-pes: lower-left head + jagged middle quilisma + upper-right head -> 3 ascending notes
+    qm = np.zeros((28, 18), dtype=bool)
+    qm[19:28, 0:9] = True   # lower-left square head
+    qm[0:9, 9:18] = True    # upper-right square head
+    # Jagged quilisma in the middle (rows 11..18, cols 9..17) with 1px notches that erode under 6x6 open
+    qm[12:17, 10:17] = True
+    qm[11, 11] = qm[11, 14] = qm[11, 16] = True
+    qm[17, 10] = qm[17, 13] = qm[17, 15] = True
+    qpes = cvsym.Comp(2, 160, 70, 178, 98, int(qm.sum()), qm)
+    h_qpes = cvchant.find_chant_heads(qpes, sp)
+    assert len(h_qpes) == 3
+    assert h_qpes[0][0].cy > h_qpes[1][0].cy > h_qpes[2][0].cy  # strictly ascending
+
+    # 3. Last neume standing before a rightmost custos is kept, while the custos itself is excluded;
+    #    and a minor divisio resets a mid-phrase B-flat back to natural B.
+    img = _blank_page(w=640, h=220)
+    lines = _draw_staff(img, x0=50, x1=590, n_lines=4, sp=16, thickness=1)
+    _draw_c_clef(img, 70, lines[0], sp=16)
+    y_b3 = (lines[0] + lines[1]) / 2.0
+    _draw_flat(img, 140, y_b3, sp=16)
+    _draw_punctum(img, 175, y_b3, sp=16)  # Bb3
+    # Minor divisio between lines[1] and lines[2]
+    cv2.line(img, (225, int(lines[1] - 4)), (225, int(lines[2] + 4)), 0, 2)
+    _draw_punctum(img, 265, y_b3, sp=16)  # B3 natural (reset by minor divisio!)
+    # Real last podatus near right end (x=558) followed by actual custos at staff.x1 (x=586)
+    _draw_podatus(img, 558, lines[2], lines[1], sp=16)  # F3, A3
+    cv2.rectangle(img, (584, int(lines[1]) - 3), (589, int(lines[1]) + 3), 0, -1)
+    cv2.line(img, (588, int(lines[1]) - 16), (588, int(lines[1]) + 3), 0, 1)
+
+    staves, res, ledgers = _prep_staff(img)
+    comps = cvsym.extract_components(res, staves[0].spacing)
+    sr = cvchant.analyze_chant_staff(staves[0], comps, ledgers, 1, 0)
+    voice = build_voice([(sr, 1, 0)], KeySignature(), [])
+    assert len(voice.measures) == 1  # minor divisio did NOT close the measure
+    notes = list(voice.events())
+    assert [str(n.pitch) for n in notes] == ["Bb3", "B3", "F3", "A3"]

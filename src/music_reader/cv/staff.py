@@ -285,6 +285,8 @@ def group_systems(staves: list[Staff], bw: np.ndarray) -> list[list[Staff]]:
 
 
 def _joined(a: Staff, b: Staff, bw: np.ndarray) -> bool:
+    if a.n_lines == 4 or b.n_lines == 4:
+        return False  # 4-line Gregorian chant staves are monophonic single-staff systems
     sp = a.spacing
     x0 = int(min(a.x0, b.x0))
     xa, xb = max(0, int(x0 - 0.6 * sp)), int(x0 + 0.5 * sp) + 1
@@ -374,9 +376,16 @@ def remove_ledger_lines(res: np.ndarray, staves: list[Staff]) -> tuple[np.ndarra
     """Detect short thin horizontal strokes above/below each staff (ledger lines) and erase them."""
     ledgers: list[Ledger] = []
     orig = res.copy()
-    for s in staves:
+    for idx_s, s in enumerate(staves):
         sp = s.spacing
         ya, yb = int(max(0, s.top - 5 * sp)), int(min(res.shape[0] - 1, s.bottom + 5 * sp))
+        if s.n_lines == 4:
+            # Clamp to vertical midpoints between neighboring chant staves so an upper staff
+            # cannot steal and erase the high ledger line belonging to the staff below.
+            if idx_s > 0:
+                ya = max(ya, int((staves[idx_s - 1].bottom + s.top) / 2.0))
+            if idx_s + 1 < len(staves):
+                yb = min(yb, int((s.bottom + staves[idx_s + 1].top) / 2.0))
         xa, xb = max(0, s.x0), min(res.shape[1], s.x1 + 1)
         # Two passes: standard 1.45*sp first (peels ledger lines cleanly from noteheads sitting on them),
         # then a 1.15*sp pass for shorter bare ledger lines (e.g. above bass staff under tenor D4/E4).

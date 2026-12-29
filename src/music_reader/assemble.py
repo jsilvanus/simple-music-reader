@@ -154,7 +154,10 @@ def build_voice(
                 continue
             base = CLEF_BASE.get(active_clef, BASE_TREBLE)
             if it.kind == "bar":
-                if it.bar_kind in ("minima", "minor"):
+                if it.bar_kind == "minima":
+                    continue
+                if it.bar_kind == "minor":
+                    state = {}
                     continue
                 if it.bar_kind in ("major", "finalis"):
                     measure.divisio = it.bar_kind

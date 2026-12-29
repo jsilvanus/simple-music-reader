@@ -27,9 +27,16 @@ CHANT_PULSE = Fraction(1, 8)
 CHANT_MORA = Fraction(1, 4)
 
 
+def _pos(staff: Staff, y: float) -> float:
+    """Return staff half-space position for y (also supports SimpleNamespace stubs in unit tests)."""
+    if hasattr(staff, "position"):
+        return float(staff.position(y))
+    return (staff.bottom - y) / (staff.spacing / 2.0)
+
+
 def _snap_line_number(staff: Staff, y: float) -> int:
     """Return 1-based line number from bottom (1..n_lines) nearest to y."""
-    pos = int(round(staff.position(y)))
+    pos = int(round(_pos(staff, y)))
     even = max(0, min(2 * (len(staff.lines) - 1), 2 * round(pos / 2)))
     return even // 2 + 1
 
@@ -41,43 +48,74 @@ def detect_chant_clef(c: Comp, staff: Staff, sp: float) -> Optional[str]:
     if c.y0 > staff.bottom + 0.8 * sp or c.y1 < staff.top - 0.8 * sp:
         return None
 
-    # Fa clef (merged): wider component with left head/stem + two right squares/dots
-    if c.w >= 1.15 * sp:
+    # Fa clef (merged): left centered square head + right C-clef (two arms with open middle-right).
+    # Width is 0.85..1.38*sp (wider 1.4+sp shapes are 3-note torculus/porrectus neumes, not clefs).
+    if 0.85 * sp <= c.w <= 1.38 * sp and 1.2 * sp <= c.h <= 2.3 * sp:
         mid_x = max(1, int(0.45 * c.w))
+        rx_fa = min(c.w - 1, max(mid_x, int(0.52 * c.w)))
         left = c.mask[:, :mid_x]
-        right = c.mask[:, mid_x:]
+        right = c.mask[:, rx_fa:]
         if left.any() and right.any():
             h3 = max(1, int(0.35 * c.h))
             h6 = min(c.h - 1, int(0.65 * c.h))
+            top_l = float(left[:h3, :].mean())
+            mid_l = float(left[h3:h6, :].mean()) if h6 > h3 else 0.0
+            bot_l = float(left[h6:, :].mean())
             top_r = float(right[:h3, :].mean())
             mid_r = float(right[h3:h6, :].mean()) if h6 > h3 else 0.0
             bot_r = float(right[h6:, :].mean())
-            if top_r >= 0.20 and bot_r >= 0.20 and mid_r <= 0.45 * min(top_r, bot_r):
-                ys = np.nonzero(left)[0]
-                left_cy = c.y0 + float(ys.mean())
+            right_edge_mid = float(right[h3:h6, max(0, right.shape[1] - 2) :].any(axis=1).mean()) if h6 > h3 else 0.0
+            ys = np.nonzero(left)[0]
+            left_cy = c.y0 + float(ys.mean())
+            left_pos = _pos(staff, left_cy)
+            nearest_line_pos = 2 * round(left_pos / 2.0)
+            if (
+                mid_l >= 0.35
+                and top_l <= 0.25
+                and bot_l <= 0.30
+                and top_r >= 0.25
+                and bot_r >= 0.25
+                and mid_r <= 0.48 * min(top_r, bot_r)
+                and right_edge_mid <= 0.45
+                and abs(left_pos - nearest_line_pos) <= 0.45
+            ):
                 return f"f{_snap_line_number(staff, left_cy)}"
 
-    # Do clef: left vertical spine + symmetric top-right and bottom-right arms, open middle-right
+    # Do clef: left vertical spine + symmetric top-right and bottom-right arms, open middle-right.
+    # A real Do clef is ~0.45-0.85*sp wide (wider 1.0+sp components are multi-note neumes, not Do clefs).
     left_w = max(1, int(0.42 * c.w))
     spine_run = max(longest_run(c.mask[:, x]) for x in range(left_w))
     left_cov = float(c.mask[:, :left_w].any(axis=1).mean())
-    if (spine_run >= 0.65 * c.h or (spine_run >= 0.50 * c.h and left_cov >= 0.80)) and c.w <= 1.6 * sp and c.h <= 2.1 * sp:
+    if (spine_run >= 0.65 * c.h or (spine_run >= 0.50 * c.h and left_cov >= 0.80)) and c.w <= 0.95 * sp and c.h <= 2.1 * sp:
         h3 = max(1, int(0.35 * c.h))
         h6 = min(c.h - 1, int(0.65 * c.h))
         rx = max(1, int(0.38 * c.w))
         top_r = float(c.mask[:h3, rx:].mean())
-        mid_r = float(c.mask[h3:h6, rx:].mean()) if h6 > h3 else 0.0
         bot_r = float(c.mask[h6:, rx:].mean())
-        # Real C-clefs are open on the right edge (rejects cephalicus/podatus neumes with a right stem)
-        right_edge_mid = float(c.mask[h3:h6, max(0, c.w - 2) :].any(axis=1).mean()) if h6 > h3 else 0.0
-        pos_f = staff.position(c.cy)
+        pos_f = _pos(staff, c.cy)
         nearest_line_pos = 2 * round(pos_f / 2.0)
+        if h6 > h3:
+            mid_r = float(c.mask[h3:h6, rx:].mean())
+            right_edge_mid = float(c.mask[h3:h6, max(0, c.w - 2) :].any(axis=1).mean())
+            # On vintage book scans (e.g. 1903 Liber Usualis), a 2-3px residual staff line running
+            # right through the center of the C-clef can bisect its middle gap, leaving >=2 completely
+            # open-right rows immediately above/below the staff line.
+            m_lo, m_hi = max(1, int(0.30 * c.h)), min(c.h - 1, int(0.70 * c.h))
+            open_rows = sum(
+                1
+                for r in range(m_lo, m_hi)
+                if float(c.mask[r, rx:].mean()) <= 0.20 and not c.mask[r, max(0, c.w - 2) :].any()
+            )
+            vintage_open = c.w <= 0.80 * sp and top_r >= 0.70 and bot_r >= 0.70 and open_rows >= 2
+        else:
+            mid_r = 0.0
+            right_edge_mid = 0.0
+            vintage_open = False
         if (
             top_r >= 0.22
             and bot_r >= 0.22
             and min(top_r, bot_r) >= 0.55 * max(top_r, bot_r)
-            and mid_r <= 0.45 * min(top_r, bot_r)
-            and right_edge_mid <= 0.55
+            and ((mid_r <= 0.45 * min(top_r, bot_r) and right_edge_mid <= 0.55) or vintage_open)
             and abs(pos_f - nearest_line_pos) <= 0.45
         ):
             return f"c{_snap_line_number(staff, c.cy)}"
@@ -134,7 +172,11 @@ def _try_split_fa_clef(comps: list[Comp], idx: int, staff: Staff, sp: float) -> 
     if float(c0.mask[:head_h, :].mean()) < 0.45:
         return None
     # When the left part has a descending stem (e.g. f3 clef), the square head sits at its top.
-    head_cy = c0.y0 + 0.45 * sp if c0.h > 1.6 * sp else c0.cy
+    head_cy = c0.y0 + 0.45 * sp if c0.h > 1.15 * sp else c0.cy
+    # A genuine Fa clef head sits on a staff line (even staff position).
+    head_pos = staff.position(head_cy) if hasattr(staff, "position") else (staff.bottom - head_cy) / (sp / 2.0)
+    if abs(head_pos - 2 * round(head_pos / 2.0)) > 0.45:
+        return None
     # Collect nearby in-staff components to the right (skipping interleaved lyric letters above/below the staff).
     right_cands: list[tuple[int, Comp]] = []
     for j in range(idx + 1, min(len(comps), idx + 12)):
@@ -146,18 +188,19 @@ def _try_split_fa_clef(comps: list[Comp], idx: int, staff: Staff, sp: float) -> 
         if cj.y0 > staff.bottom + 0.8 * sp or cj.y1 < staff.top - 0.8 * sp:
             continue
         right_cands.append((j, cj))
-    # Case 1: punctum + C-clef (or two merged vertical squares) immediately to its right
+    # Case 1: punctum + C-clef (or two merged vertical squares open on the right) immediately to its right
     for j, c1 in right_cands:
         if abs(c1.cy - head_cy) <= 0.6 * sp:
             clef1 = detect_chant_clef(c1, staff, sp)
             if clef1 and clef1.startswith("c"):
                 return f"f{_snap_line_number(staff, head_cy)}", [idx, j]
-            if 0.4 * sp <= c1.w <= 0.75 * sp and 1.1 * sp <= c1.h <= 2.5 * sp:
+            if 0.4 * sp <= c1.w <= 0.75 * sp and 1.1 * sp <= c1.h <= 2.2 * sp:
                 h3, h6 = max(1, int(0.42 * c1.h)), min(c1.h - 1, int(0.58 * c1.h))
                 top_r = float(c1.mask[:h3, :].mean())
                 mid_r = float(c1.mask[h3:h6, :].mean()) if h6 > h3 else 0.0
                 bot_r = float(c1.mask[h6:, :].mean())
-                if top_r >= 0.25 and bot_r >= 0.25 and mid_r <= 0.15 * min(top_r, bot_r):
+                right_edge_mid = float(c1.mask[h3:h6, max(0, c1.w - 2) :].any(axis=1).mean()) if h6 > h3 else 0.0
+                if top_r >= 0.25 and bot_r >= 0.25 and mid_r <= 0.15 * min(top_r, bot_r) and right_edge_mid <= 0.35:
                     return f"f{_snap_line_number(staff, head_cy)}", [idx, j]
     # Case 2: punctum + two vertically stacked dots/squares to its right
     for a_i in range(len(right_cands)):
@@ -371,25 +414,59 @@ def _split_podatus_blob(c: Comp, x: int, y: int, w: int, h: int, m: np.ndarray, 
     return [(bot_head, "podatus"), (top_head, "podatus")]
 
 
+def _col_thick_run_center(col: np.ndarray, min_len: int) -> Optional[float]:
+    """Return the vertical center of the longest vertical ink run in a column if >= min_len."""
+    h = len(col)
+    best_len = 0
+    best_mid = 0.0
+    r = 0
+    while r < h:
+        if col[r]:
+            r0 = r
+            while r < h and col[r]:
+                r += 1
+            if r - r0 > best_len:
+                best_len = r - r0
+                best_mid = (r0 + r - 1) / 2.0
+        else:
+            r += 1
+    return best_mid if best_len >= min_len else None
+
+
 def _detect_porrectus(c: Comp, sp: float) -> Optional[list[tuple[Head, str]]]:
     """Detect a 3-note porrectus (high -> low -> high) with a thick diagonal descending stroke."""
-    if not (1.3 * sp <= c.w <= 4.0 * sp and 0.9 * sp <= c.h <= 3.5 * sp):
+    if not (1.25 * sp <= c.w <= 4.0 * sp and 0.9 * sp <= c.h <= 3.5 * sp):
         return None
     m = c.mask
-    # Sample left, middle-valley, and right third columns for vertical ink centroids
-    x_l = max(0, min(c.w - 1, int(round(0.22 * c.w))))
-    x_m = max(0, min(c.w - 1, int(round(0.55 * c.w))))
-    x_r = max(0, min(c.w - 1, int(round(0.82 * c.w))))
-    ys_l = np.nonzero(m[:, x_l])[0]
-    ys_m = np.nonzero(m[:, x_m])[0]
-    ys_r = np.nonzero(m[:, x_r])[0]
-    if len(ys_l) < max(2, int(0.3 * sp)) or len(ys_m) < max(2, int(0.3 * sp)) or len(ys_r) < max(2, int(0.3 * sp)):
+    min_run = max(3, int(round(0.25 * sp)))
+    # Sample thickest vertical ink run per column to ignore thin descending/ascending stems
+    centers: list[tuple[int, float]] = []
+    for x in range(c.w):
+        yc = _col_thick_run_center(m[:, x], min_run)
+        if yc is not None:
+            centers.append((x, yc))
+    if len(centers) < max(6, int(0.5 * c.w)):
         return None
-    yl = float(ys_l.mean())
-    ym = float(ys_m.mean())
-    yr = float(ys_r.mean())
+    left_pts = [(x, y) for x, y in centers if int(0.08 * c.w) <= x <= int(0.26 * c.w)]
+    mid_pts = [(x, y) for x, y in centers if int(0.38 * c.w) <= x <= int(0.72 * c.w)]
+    right_pts = [(x, y) for x, y in centers if int(0.76 * c.w) <= x <= int(0.94 * c.w)]
+    if not left_pts or not mid_pts or not right_pts:
+        return None
+    # Left point: earliest thick ribbon columns (highest point before diagonal descends)
+    x_l, yl = min(left_pts[: max(1, len(left_pts) // 2)], key=lambda p: p[1])
+    # Middle valley: deepest (largest y) thick ribbon column
+    x_m, ym = max(mid_pts, key=lambda p: p[1])
+    # Right head: median center across the right square head
+    x_r = int(round(float(np.median([x for x, _ in right_pts]))))
+    yr = float(np.median([y for _, y in right_pts]))
     # Must descend significantly from left to middle, then ascend to right
-    if ym - yl < 0.45 * sp or ym - yr < 0.40 * sp:
+    if ym - yl < 0.35 * sp or ym - yr < 0.30 * sp:
+        return None
+    # Ensure a continuous descending diagonal ribbon spans left -> middle (not isolated square heads)
+    if x_m <= x_l + max(2, int(0.20 * c.w)):
+        return None
+    ribbon_cols = sum(1 for x, _ in centers if x_l <= x <= x_m)
+    if ribbon_cols < 0.65 * (x_m - x_l + 1):
         return None
     r = 0.35 * sp
     return [
@@ -397,6 +474,75 @@ def _detect_porrectus(c: Comp, sp: float) -> Optional[list[tuple[Head, str]]]:
         (Head(c.x0 + x_m, c.y0 + ym, c.x0 + x_m - r, c.y0 + ym - r, c.x0 + x_m + r, c.y0 + ym + r, 0.85, False), "porrectus"),
         (Head(c.x0 + x_r, c.y0 + yr, c.x0 + x_r - r, c.y0 + yr - r, c.x0 + x_r + r, c.y0 + yr + r, 0.85, False), "porrectus"),
     ]
+
+
+def _find_quilisma_heads(c: Comp, existing: list[Head], sp: float) -> list[Head]:
+    """Recover jagged quilisma noteheads eroded by the square kernel (inside a neume or standalone)."""
+    if not (0.35 * sp <= c.w <= 3.5 * sp and 0.35 * sp <= c.h <= 3.5 * sp):
+        return []
+    rem = c.mask.copy()
+    for h in existing:
+        x0 = max(0, int(np.floor(h.x0 - c.x0)) - 1)
+        x1 = min(c.w, int(np.ceil(h.x1 - c.x0)) + 1)
+        y0 = max(0, int(np.floor(h.y0 - c.y0)) - 1)
+        y1 = min(c.h, int(np.ceil(h.y1 - c.y0)) + 1)
+        rem[y0:y1, x0:x1] = False
+    if int(rem.sum()) < max(12, int(0.08 * sp * sp)):
+        return []
+    pad = 3
+    rm = np.pad(rem.astype(np.uint8) * 255, pad)
+    # Small close bridges the 1-2px jagged teeth of a quilisma; open erases thin 1-2px stems
+    dc = max(2, int(round(0.18 * sp)))
+    closed = cv2.morphologyEx(rm, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (dc, dc)))
+    do = max(3, int(round(0.28 * sp)))
+    k_o = cv2.getStructuringElement(cv2.MORPH_RECT, (do, do))
+    opened = cv2.dilate(cv2.erode(closed, k_o, anchor=(do // 2, do // 2)), k_o, anchor=((do - 1) // 2, (do - 1) // 2))
+    n, lab, stats, cents = cv2.connectedComponentsWithStats(opened, connectivity=4)
+    found: list[Head] = []
+    for i in range(1, n):
+        x, y, w, h, a = (int(v) for v in stats[i])
+        if not (0.30 * sp <= w <= 0.78 * sp and 0.28 * sp <= h <= 0.75 * sp and a >= 0.09 * sp * sp):
+            continue
+        # Verify real ink density in the original (unclosed) remaining mask
+        sub_orig = rm[y : y + h, x : x + w] > 0
+        orig_ink = float(sub_orig.mean()) if sub_orig.size else 0.0
+        if orig_ink < 0.42:
+            continue
+        cx = c.x0 + float(cents[i][0]) - pad
+        cy = c.y0 + float(cents[i][1]) - pad
+        if any(abs(cx - eh.cx) < 0.30 * sp and abs(cy - eh.cy) < 0.35 * sp for eh in existing):
+            continue
+        found.append(Head(cx, cy, c.x0 + x - pad, c.y0 + y - pad, c.x0 + x + w - pad, c.y0 + y + h - pad, orig_ink, False))
+    return found
+
+
+def _classify_chant_accidental(c: Comp, sp: float, holes: Optional[list[Head]]) -> Optional[str]:
+    """Classify Gregorian chant flat (b) or natural (n), including compact GregorioTeX flats (h ~ 1.1*sp)."""
+    if c.w > 0.90 * sp:
+        return None
+    acc = classify_accidental(c, sp)
+    if acc not in ("b", "n"):
+        # Compact Gregorian chant flat: tall left vertical stem + empty top-right + bowl at bottom-right
+        if 1.00 * sp <= c.h <= 2.4 * sp and 0.38 * sp <= c.w <= 0.85 * sp:
+            left_w = max(1, int(0.38 * c.w))
+            left_run = max(longest_run(c.mask[:, x]) for x in range(left_w))
+            top_r = c.mask[: max(1, int(0.42 * c.h)), left_w:]
+            bot_r = c.mask[int(0.48 * c.h) :, left_w:]
+            top_r_mean = float(top_r.mean()) if top_r.size else 1.0
+            bot_r_mean = float(bot_r.mean()) if bot_r.size else 0.0
+            if left_run >= 0.70 * c.h and top_r_mean <= 0.05 and 0.20 <= bot_r_mean <= 0.75:
+                acc = "b"
+    if acc not in ("b", "n"):
+        return None
+    if find_chant_heads(c, sp):
+        return None
+    if acc == "b":
+        # Reject a solid-headed stem-up virga/punctum mistaken for a flat (a flat has a hollow bowl).
+        bot_fill = float(c.mask[int(0.60 * c.h) :, :].mean())
+        has_hole = bool(holes and any(c.x0 - 0.2 * sp <= h.cx <= c.x1 + 0.2 * sp and c.y0 <= h.cy <= c.y1 for h in holes))
+        if not has_hole and bot_fill >= 0.78:
+            return None
+    return acc
 
 
 def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
@@ -444,6 +590,12 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
         if porrectus is not None:
             return porrectus
 
+    # Recover any jagged quilisma noteheads eroded by the square opening (e.g. quilisma-pes)
+    if raw_heads and c.w >= 0.85 * sp:
+        q_heads = _find_quilisma_heads(c, raw_heads + [h for h, _ in podatus_pairs], sp)
+        if q_heads:
+            raw_heads.extend(q_heads)
+
     if podatus_pairs and not raw_heads:
         return podatus_pairs
 
@@ -470,8 +622,9 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
 
     if len(raw_heads) == 2:
         h0, h1 = sorted(raw_heads, key=lambda h: (h.cx, -h.cy))
-        # Vertically aligned -> podatus (lower pitch first, then upper)
-        if abs(h0.cx - h1.cx) <= 0.65 * sp and abs(h0.cy - h1.cy) >= 0.65 * sp:
+        # Strictly vertically aligned -> podatus (lower pitch first, then upper);
+        # side-by-side upper-left to lower-right (~0.5*sp horizontal offset) is a clivis!
+        if abs(h0.cx - h1.cx) <= 0.28 * sp and abs(h0.cy - h1.cy) >= 0.65 * sp:
             lower, upper = (h0, h1) if h0.cy > h1.cy else (h1, h0)
             return [(lower, "podatus"), (upper, "podatus")]
         # Upper-left to lower-right -> clivis (upper pitch first, then lower)
@@ -483,8 +636,18 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
         return [(h0, "punctum"), (h1, "punctum")]
 
     if len(raw_heads) > 2:
-        raw_heads.sort(key=lambda h: (h.cx, -h.cy))
-        return [(h, "neume") for h in raw_heads]
+        # Sort left-to-right; within a narrow vertical column (<= 0.25*sp) order lower pitch before upper (podatus/quilisma-pes)
+        raw_heads.sort(key=lambda h: h.cx)
+        ordered: list[Head] = []
+        i = 0
+        while i < len(raw_heads):
+            j = i + 1
+            while j < len(raw_heads) and raw_heads[j].cx - raw_heads[i].cx <= 0.25 * sp:
+                j += 1
+            col_grp = sorted(raw_heads[i:j], key=lambda h: -h.cy)
+            ordered.extend(col_grp)
+            i = j
+        return [(h, "neume") for h in ordered]
 
     # Fallback for touching diamond heads (climacus) that erode under the square kernel
     if c.w >= 0.9 * sp and c.h >= 0.9 * sp:
@@ -514,14 +677,15 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
     return []
 
 
-def is_custos(c: Comp, staff: Staff, sp: float, after_final_divisio: bool) -> bool:
+def is_custos(c: Comp, staff: Staff, sp: float, after_final_divisio: bool, is_last_on_staff: bool = True) -> bool:
     """Return True if component is a guide note (custos) at the right end of the staff."""
     if c.cx < staff.x1 - 3.5 * sp:
         return False
     if after_final_divisio:
         return True
-    # Near the very end of the staff with a custos-like tail or small head
-    if c.cx >= staff.x1 - 2.0 * sp and (c.h >= 1.15 * sp and c.w <= 1.2 * sp) and c.x1 >= staff.x1 - 1.5 * sp:
+    # Without a preceding finalis, only the rightmost component at the very end of the staff is a custos
+    # (prevents eating the last real neume before the actual custos).
+    if is_last_on_staff and c.x1 >= staff.x1 - 1.2 * sp and c.w <= 0.90 * sp and c.h >= 0.85 * sp:
         return True
     return False
 
@@ -541,6 +705,8 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
     for idx, c in enumerate(comps):
         if c.x0 > staff.x0 + 5.0 * sp:
             break
+        if c.x1 < staff.x0 - 0.5 * sp:
+            continue
         fa = _try_split_fa_clef(comps, idx, staff, sp)
         if fa is not None:
             res.clef, used_idxs = fa
@@ -613,6 +779,16 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
                     del divisio_map[b_idx]
                     merged_skip.add(a_idx)
                     merged_skip.add(b_idx)
+
+    # Pre-compute rightmost in-staff symbol x so is_custos never eats a real neume standing before the custos
+    rightmost_in_staff_idx = -1
+    for idx, c in enumerate(comps):
+        if idx in header_used or idx in merged_skip or idx in divisio_map:
+            continue
+        if staff.top - 1.5 * sp <= c.cy <= staff.bottom + 1.5 * sp and c.w >= 0.15 * sp and c.h >= 0.35 * sp:
+            if rightmost_in_staff_idx < 0 or c.x1 > comps[rightmost_in_staff_idx].x1:
+                rightmost_in_staff_idx = idx
+    header_x1 = max((comps[i].x1 for i in header_used), default=staff.x0)
 
     # 3. Main left-to-right pass
     dots: list[Comp] = []
@@ -692,15 +868,7 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             continue
 
         # Accidentals (flat / natural) — genuine chant accidentals are narrow and contain no solid square noteheads.
-        acc = classify_accidental(c, sp)
-        if acc in ("b", "n") and (c.w > 0.90 * sp or find_chant_heads(c, sp)):
-            acc = None
-        if acc == "b":
-            # Reject a solid-headed virga/stem-up punctum mistaken for a flat (a flat has a hollow bowl).
-            bot_fill = float(c.mask[int(0.60 * c.h) :, :].mean())
-            has_hole = bool(holes and any(c.x0 - 0.2 * sp <= h.cx <= c.x1 + 0.2 * sp and c.y0 <= h.cy <= c.y1 for h in holes))
-            if not has_hole and bot_fill >= 0.65:
-                acc = None
+        acc = _classify_chant_accidental(c, sp, holes)
         if acc in ("b", "n"):
             acc_pos = int(round(staff.position(c.cy)))
             if acc == "b":
@@ -708,13 +876,18 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
                 bowl_ys = np.nonzero(c.mask[:, max(1, int(0.45 * c.w)) :])[0]
                 bowl_cy = c.y0 + (float(bowl_ys.mean()) if len(bowl_ys) else 0.72 * c.h)
                 acc_pos = int(round(staff.position(bowl_cy)))
+                # A flat standing directly after the header clef (e.g. cb3 / cb4) acts as a staff key flat on B.
+                if not notes and res.clef_confirmed and c.x0 <= header_x1 + 1.4 * sp:
+                    res.key_fifths = -1
+                    _mark(res, "acc", c.bbox, "key b")
+                    continue
             pending_acc = (acc, acc_pos, c)
             _mark(res, "acc", c.bbox, acc)
             continue
 
         # Custos at right end of staff
         after_div = last_major_x is not None and c.x0 > last_major_x
-        if is_custos(c, staff, sp, after_div):
+        if is_custos(c, staff, sp, after_div, is_last_on_staff=(idx == rightmost_in_staff_idx)):
             _mark(res, "custos", c.bbox, "custos")
             continue
 
