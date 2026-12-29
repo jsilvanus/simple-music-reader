@@ -45,6 +45,19 @@ music-reader hymn.pdf --debug debug/
 confidence < 0.6) with pitch, duration and confidence, rests, barlines (orange), accidentals/dots, ties, unknown symbols
 (red `?`) and rejected candidates (grey, "no ledger"). `diagnostics.txt` lists every diagnostic.
 
+## External benchmark corpora
+
+Real-world evaluation corpora stay **outside git** (default root: `C:\Users\jsilv\musicus-data\sources\`, overridable
+via `--sources-dir` or `$MUSIC_READER_SOURCES`). Current baselines, corpus paths, and open hard cases are tracked in
+`HARD.md`.
+
+```bash
+python tools/compare_hymns.py --workers 6          # Virsikirja monophonic hymns (751 scores)
+python tools/bench_satb.py                         # Mutopia Bach SATB + Taize SATB + MusicXML 4.0
+python tools/bench_chant.py --only gregobase,liber # GregoBase GABC (30) + 1903 Liber Usualis scans (10)
+python tools/bench_chant.py --only nikkola         # Nikkolan psalmit 4-line vs 5-line antiphons (97 pp.)
+```
+
 ## Conventions
 
 * Python 3.10+, type hints, dataclasses. No linter is configured; match the surrounding style.
