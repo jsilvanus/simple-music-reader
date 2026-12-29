@@ -159,7 +159,25 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
         mid = int(round(c[n // 2]))
         band = line_mask[max(0, mid - 1) : mid + 2].any(axis=0)
         xs = np.nonzero(band)[0]
-        return Staff(c, int(xs.min()), int(xs.max()), sp, float(np.mean(thicks[idx : idx + n])), n_lines=n)
+        x0, x1 = int(xs.min()), int(xs.max())
+        if n == 4:
+            # Segmented 4-line chant staves often have whiteout gaps around divisiones/neumes that break
+            # the long horizontal opening; recover full horizontal extent where >=3 of the 4 staff lines
+            # carry ink continuously over a short segment (>= 0.5*sp).
+            hits = np.zeros(w, dtype=np.int32)
+            for yc in c:
+                yi = int(round(yc))
+                hits += bw[max(0, yi - 1) : min(h, yi + 2)].any(axis=0).astype(np.int32)
+            seg_ok = (hits >= n - 1).astype(np.uint8) * 255
+            k_short = max(6, int(round(0.5 * sp)))
+            seg_opened = cv2.morphologyEx(
+                seg_ok[None, :], cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k_short, 1))
+            )[0]
+            sxs = np.nonzero(seg_opened)[0]
+            if len(sxs):
+                x0 = min(x0, int(sxs.min()))
+                x1 = max(x1, int(sxs.max()))
+        return Staff(c, x0, x1, sp, float(np.mean(thicks[idx : idx + n])), n_lines=n)
 
     staves: list[Staff] = []
     i = 0
@@ -362,7 +380,9 @@ def remove_ledger_lines(res: np.ndarray, staves: list[Staff]) -> tuple[np.ndarra
         xa, xb = max(0, s.x0), min(res.shape[1], s.x1 + 1)
         # Two passes: standard 1.45*sp first (peels ledger lines cleanly from noteheads sitting on them),
         # then a 1.15*sp pass for shorter bare ledger lines (e.g. above bass staff under tenor D4/E4).
-        for klen_f, max_h_f in ((1.45, 0.5), (1.15, 0.38)):
+        # 4-line Gregorian chant staves use even shorter ledger lines (~0.95-1.10*sp).
+        passes = ((1.45, 0.5), (1.15, 0.38), (0.85, 0.30)) if s.n_lines == 4 else ((1.45, 0.5), (1.15, 0.38))
+        for klen_f, max_h_f in passes:
             roi = res[ya:yb, xa:xb].copy()
             # blank the staff itself: only look outside the five lines
             roi[int(s.top - ya - s.thickness) : int(s.bottom - ya + s.thickness) + 1, :] = 0

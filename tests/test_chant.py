@@ -559,3 +559,171 @@ def test_chant_grazed_and_split_do_clef():
     sr2 = cvchant.analyze_chant_staff(staves2[0], comps2, [], 1, 0)
     assert sr2.clef == "c4"
     assert sr2.clef_confirmed is True
+
+
+def test_segmented_4line_staff_recovers_full_extent():
+    img = _blank_page(w=1000, h=200)
+    lines = _draw_staff(img, x0=100, x1=900, n_lines=4, sp=16, thickness=1)
+    # Break middle staff line near left/right edges so long horizontal opening stops early,
+    # while >=3 of the 4 staff lines remain continuous across the outer segments.
+    for gx in (150, 260, 820):
+        img[int(lines[2]) - 2 : int(lines[2]) + 3, gx : gx + 8] = 255
+    _draw_c_clef(img, 108, lines[1], sp=16)
+    bw = cvstaff.binarize(img)
+    staves, mask = cvstaff.detect_staves(bw, line_count=4)
+    assert len(staves) == 1
+    assert staves[0].x0 <= 115
+    assert staves[0].x1 >= 885
+    res = cvstaff.remove_staff_lines(bw, staves, mask)
+    comps = cvsym.extract_components(res, staves[0].spacing)
+    sr = cvchant.analyze_chant_staff(staves[0], comps, [], 1, 0)
+    assert sr.clef == "c3"
+    assert sr.clef_confirmed is True
+    assert sr.key_fifths == 0
+
+
+def test_split_fa_clef_interleaved_lyric_and_no_false_mid_clefs():
+    from types import SimpleNamespace as NS
+
+    sp = 16.0
+    lines = [70.0, 86.0, 102.0, 118.0]
+    staff = cvstaff.Staff(lines, 60, 600, sp, 1.5, n_lines=4)
+    # 1. Split f3 clef with an interleaved lyric letter far above the staff between left & right parts
+    left_m = np.zeros((24, 8), dtype=bool)
+    left_m[:9, :] = True
+    left_m[:, 7] = True
+    c_left = cvsym.Comp(1, 62, 82, 70, 106, int(left_m.sum()), left_m)
+    lyric_above = cvsym.Comp(2, 71, 20, 81, 30, 50, np.ones((10, 10), dtype=bool))
+    c_right_m = np.zeros((26, 8), dtype=bool)
+    c_right_m[:, 0:2] = True
+    c_right_m[:9, :] = True
+    c_right_m[17:, :] = True
+    c_right = cvsym.Comp(3, 72, 73, 80, 99, int(c_right_m.sum()), c_right_m)
+    fa = cvchant._try_split_fa_clef([c_left, lyric_above, c_right], 0, staff, sp)
+    assert fa == ("f3", [0, 2])
+
+    # 2. Standalone C-clef followed by lyric letters above & below must NOT become a Fa clef
+    lyric_below = cvsym.Comp(4, 84, 160, 94, 170, 50, np.ones((10, 10), dtype=bool))
+    lyric_above2 = cvsym.Comp(5, 85, 20, 95, 30, 50, np.ones((10, 10), dtype=bool))
+    assert cvchant._try_split_fa_clef([c_right, lyric_below, lyric_above2], 0, staff, sp) is None
+
+    # 3. Right-stemmed cephalicus neume must NOT be misclassified as a Do clef
+    ceph_m = np.zeros((28, 9), dtype=bool)
+    ceph_m[:9, :] = True
+    ceph_m[:, 0] = True
+    ceph_m[:, 8] = True
+    ceph_m[20:26, 4:] = True
+    ceph = cvsym.Comp(6, 200, 82, 209, 110, int(ceph_m.sum()), ceph_m)
+    assert cvchant.detect_chant_clef(ceph, staff, sp) is None
+
+    # 4. Hollow psalm-tone bracket '[' before two dots must NOT be misclassified as a Fa clef
+    br_m = np.zeros((38, 8), dtype=bool)
+    br_m[:, 0] = True
+    br_m[0, :] = True
+    br_m[-1, :] = True
+    br = cvsym.Comp(7, 250, 72, 258, 110, int(br_m.sum()), br_m)
+    d1 = cvsym.Comp(8, 262, 76, 268, 82, 36, np.ones((6, 6), dtype=bool))
+    d2 = cvsym.Comp(9, 262, 92, 268, 98, 36, np.ones((6, 6), dtype=bool))
+    assert cvchant._try_split_fa_clef([br, d1, d2], 0, staff, sp) is None
+    _ = NS  # keep import clean if unused
+
+
+def test_clivis_staircase_liquescents_diamond_and_podatus_plus_head():
+    sp = 16.0
+    # 1. Clivis with 1-row overlap in opened mask -> splits cleanly into 2 descending heads
+    cm = np.zeros((24, 16), dtype=bool)
+    cm[0:9, 0:8] = True
+    cm[8:17, 8:16] = True
+    cm[8:24, 0] = True  # left descending tail
+    clivis_c = cvsym.Comp(1, 100, 70, 116, 94, int(cm.sum()), cm)
+    clivis_h = cvchant.find_chant_heads(clivis_c, sp)
+    assert len(clivis_h) == 2
+    assert clivis_h[0][0].cy < clivis_h[1][0].cy
+
+    # 2. Epiphonus (full lower head + small upper-right liquescent) -> lower first, then upper
+    em = np.zeros((19, 8), dtype=bool)
+    em[0:6, 4:8] = True
+    em[6:11, 7] = True
+    em[10:19, 0:8] = True
+    epi_c = cvsym.Comp(2, 140, 70, 148, 89, int(em.sum()), em)
+    epi_h = cvchant.find_chant_heads(epi_c, sp)
+    assert len(epi_h) == 2
+    assert [k for _, k in epi_h] == ["epiphonus", "epiphonus"]
+    assert epi_h[0][0].cy > epi_h[1][0].cy
+
+    # 3. Cephalicus (full upper head + small lower-right liquescent) -> upper first, then lower
+    fm = np.zeros((25, 9), dtype=bool)
+    fm[0:8, 0:9] = True
+    fm[8:25, 0] = True
+    fm[8:14, 8] = True
+    fm[13:19, 4:9] = True
+    ceph_c = cvsym.Comp(3, 180, 70, 189, 95, int(fm.sum()), fm)
+    ceph_h = cvchant.find_chant_heads(ceph_c, sp)
+    assert len(ceph_h) == 2
+    assert [k for _, k in ceph_h] == ["cephalicus", "cephalicus"]
+    assert ceph_h[0][0].cy < ceph_h[1][0].cy
+
+    # 4. Narrow punctum inclinatum diamond (0.38*sp wide x 0.62*sp tall)
+    dm = np.zeros((10, 6), dtype=bool)
+    dm[0, 1:3] = True
+    dm[1, 1:4] = True
+    dm[2:7, 0:5] = True
+    dm[6, 0:6] = True
+    dm[7, 1:5] = True
+    dm[8:10, 2:4] = True
+    dia_c = cvsym.Comp(4, 220, 70, 226, 80, int(dm.sum()), dm)
+    dia_h = cvchant.find_chant_heads(dia_c, sp)
+    assert len(dia_h) == 1 and dia_h[0][1] == "diamond"
+
+    # 5. Tall podatus blob + separate punctum in one component -> preserves all 3 heads
+    pm = np.zeros((28, 22), dtype=bool)
+    pm[0:26, 0:9] = True  # tall podatus blob (h=26 > 1.45*sp)
+    pm[10:12, 9:14] = True  # thin connector (eroded by square opening)
+    pm[8:17, 14:22] = True  # third square head
+    p3_c = cvsym.Comp(5, 260, 70, 282, 98, int(pm.sum()), pm)
+    p3_h = cvchant.find_chant_heads(p3_c, sp)
+    assert len(p3_h) == 3
+    assert p3_h[0][0].cy > p3_h[1][0].cy  # podatus lower before upper
+
+
+def test_chant_short_ledger_small_hollow_tenor_flat_scoping_and_confidence():
+    sp = 16
+    img = _blank_page(w=820, h=240)
+    lines = _draw_staff(img, x0=50, x1=760, n_lines=4, sp=sp, thickness=1)
+    # Header c4 (lines[0]=C4, space=B3, lines[1]=A3, lines[2]=F3, lines[3]=D3, ledger below=B2)
+    _draw_c_clef(img, 75, lines[0], sp=sp)
+
+    # 1. Short 1.0*sp ledger line below the staff with a punctum on it (pos = -2 -> B2)
+    y_led = int(round(lines[3] + sp))
+    cv2.line(img, (152, y_led), (168, y_led), 0, 2)
+    _draw_punctum(img, 160, y_led, sp=sp)
+
+    # 2. Small hollow square reciting tone (~0.56*sp) flanked by vertical breve bars |□| in G3 space
+    y_g3 = int(round((lines[1] + lines[2]) / 2))
+    cv2.line(img, (232, y_g3 - 10), (232, y_g3 + 10), 0, 1)
+    cv2.rectangle(img, (237, y_g3 - 4), (245, y_g3 + 4), 0, 1)
+    cv2.line(img, (250, y_g3 - 10), (250, y_g3 + 10), 0, 1)
+
+    # 3. Flat on B3 followed by A3 then B3 -> A3 stays natural, B3 becomes Bb3
+    y_b3 = (lines[0] + lines[1]) / 2.0
+    _draw_flat(img, 320, y_b3, sp=sp)
+    _draw_punctum(img, 355, lines[1], sp=sp)  # A3
+    _draw_punctum(img, 395, y_b3, sp=sp)      # Bb3
+
+    staves, res, ledgers = _prep_staff(img)
+    comps = cvsym.extract_components(res, staves[0].spacing)
+    sr = cvchant.analyze_chant_staff(staves[0], comps, ledgers, 1, 0)
+
+    # Flanking breve bars must be suppressed (not emitted as divisiones)
+    assert not [it for it in sr.items if it.kind == "bar"]
+    note_items = [it for it in sr.items if it.kind == "note"]
+    assert len(note_items) == 4
+    # Real alignment confidence (reflects vertical position rather than hardcoded 0.85)
+    confs = [it.conf for it in note_items]
+    assert all(c != 0.85 and c >= 0.80 for c in confs), f"unexpected confs: {confs}"
+    assert any(c > 0.95 for c in confs), f"expected well-centered note > 0.95: {confs}"
+    assert note_items[1].hollow is True and note_items[1].duration == Fraction(1, 4)
+
+    voice = build_voice([(sr, 1, 0)], KeySignature(), [])
+    notes = list(voice.events())
+    assert [str(n.pitch) for n in notes] == ["B2", "G3", "A3", "Bb3"]
