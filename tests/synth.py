@@ -147,7 +147,8 @@ class _StaffLayout:
             return x
         seq = SHARPS[:n] if n > 0 else FLATS[:-n]
         for step, octave in seq:
-            y = self.ypos(self.pos_of(f"{step}{octave}"))
+            oct_adj = octave - 2 if self.spec.clef == "bass" else octave
+            y = self.ypos(self.pos_of(f"{step}{oct_adj}"))
             if n > 0:
                 self.sharp(x, y)
             else:

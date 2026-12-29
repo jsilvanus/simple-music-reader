@@ -38,23 +38,8 @@ def _length_token(dur: Fraction, unit: Fraction) -> str:
     return f"{n}/{d}"
 
 
-def export_abc(score: Score, title: str | None = None) -> str:
-    voice = score.melody
-    meter = score.meter
-    lines = ["X:1", f"T:{title or score.metadata.get('title') or 'Untitled'}"]
-    if meter is not None:
-        lines.append(f"M:{meter.numerator}/{meter.denominator}")
-    unit = _unit_length(score)
-    lines.append(f"L:{unit.numerator}/{unit.denominator}")
-    lines.append(f"K:{score.key.tonic}{'m' if score.key.mode == 'minor' else ''}")
-    header_comments = [f"% {d}" for d in score.diagnostics if d.severity != "info"]
-    if score.selection:
-        header_comments.insert(0, f"% melody source: {score.selection.get('description', '')}")
-    out = header_comments + lines[:]
-    if voice is None:
-        return "\n".join(out) + "\n"
-
-    key = score.key
+def _format_voice_body(voice, init_key: KeySignature, unit: Fraction) -> list[str]:
+    key = init_key
     bars: list[tuple[bool, int | None, str, bool, list[tuple[list[str], bool]]]] = []
     prev_volta: int | None = None
     for m in voice.measures:
@@ -118,7 +103,35 @@ def export_abc(score: Score, title: str | None = None) -> str:
                     w_toks.append("*")
             if has_any:
                 body.append("w: " + " ".join(w_toks))
-    out.extend(body)
+    return body
+
+
+def export_abc(score: Score, title: str | None = None) -> str:
+    voice = score.melody
+    meter = score.meter
+    lines = ["X:1", f"T:{title or score.metadata.get('title') or 'Untitled'}"]
+    if meter is not None:
+        lines.append(f"M:{meter.numerator}/{meter.denominator}")
+    unit = _unit_length(score)
+    lines.append(f"L:{unit.numerator}/{unit.denominator}")
+    lines.append(f"K:{score.key.tonic}{'m' if score.key.mode == 'minor' else ''}")
+    header_comments = [f"% {d}" for d in score.diagnostics if d.severity != "info"]
+    if score.selection:
+        header_comments.insert(0, f"% melody source: {score.selection.get('description', '')}")
+    out = header_comments + lines[:]
+    if voice is None:
+        return "\n".join(out) + "\n"
+
+    if len(score.voices) <= 1:
+        out.extend(_format_voice_body(voice, score.key, unit))
+        return "\n".join(out) + "\n"
+
+    for v in score.voices:
+        clef = next((m.clef for m in v.measures if m.clef), None) or "treble"
+        abc_clef = "bass" if clef == "bass" else "treble"
+        name_attr = f' name="{v.label}"' if v.label else ""
+        out.append(f"V:{v.id}{name_attr} clef={abc_clef}")
+        out.extend(_format_voice_body(v, score.key, unit))
     return "\n".join(out) + "\n"
 
 

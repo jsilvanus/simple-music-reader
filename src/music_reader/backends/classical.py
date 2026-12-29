@@ -34,6 +34,8 @@ class ClassicalBackend:
         )
         result = RecognitionResult(score)
         selected = []
+        satb_mode = options.voice in ("all", "satb")
+        all_groups: list[tuple[list[cvsym.StaffResult], int, int]] = []
         key_candidates: list[tuple[int, int, int]] = []  # (fifths, page, system)
         ambiguous_systems = 0
         by_clef = 0
@@ -66,6 +68,7 @@ class ClassicalBackend:
                         f"system has {len(group)} staves, cannot select staff {k + 1}", Source(pno, None, si)))
                     continue
                 res = group[k]
+                all_groups.append((group, pno, si))
                 score.diagnostics.extend(res.diagnostics)
                 dbg.marks.extend(res.marks)
                 time_sig_seen |= res.time_sig_seen
@@ -132,7 +135,24 @@ class ClassicalBackend:
             elif key_candidates:
                 score.diagnostics.append(Diagnostic("KEY_MODE", "info",
                     "major/minor cannot be told from the key signature; written as major"))
-        score.voices = [voice]
+        if satb_mode and all_groups:
+            score.diagnostics = [d for d in score.diagnostics if d.code != "CHORD_OR_POLYPHONY"]
+            score.voices = _build_satb_voices(
+                all_groups,
+                score.key,
+                score.diagnostics,
+                allow_key_changes=not bool(options.key),
+                allow_meter_changes=not bool(options.meter),
+            )
+            score.selection = {
+                "strategy": "satb",
+                "staff": 1,
+                "ambiguous": False,
+                "voices": [v.label for v in score.voices],
+                "description": f"{len(score.voices)} voice(s): {', '.join(v.label for v in score.voices)}",
+            }
+        else:
+            score.voices = [voice]
         if options.lyrics_text and score.melody is not None:
             has_vec_lyrics = any(e.lyrics for e in score.melody.events() if e.kind == "note")
             if not has_vec_lyrics:
@@ -351,6 +371,12 @@ class ClassicalBackend:
                     if is_chant:
                         score.notation = "chant"
                         r = cvchant.analyze_chant_staff(s, by_staff[s.uid], ledgers, pno, si, holes=holes)
+                    elif options.voice in ("all", "satb"):
+                        r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, "top")
+                        r_bot = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, "bottom")
+                        if x_off:
+                            _offset_staff_result(r_bot, x_off)
+                        r._alt_bottom = r_bot  # type: ignore[attr-defined]
                     else:
                         r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
                     if x_off:
@@ -625,3 +651,101 @@ def _infer_dual_meters(measures: list) -> tuple[Meter, Meter] | None:
     if m1 is None or m2 is None:
         return None
     return m1, m2
+
+
+def _has_distinct_bottom(staff_pairs: list[tuple[cvsym.StaffResult, int, int]]) -> bool:
+    """Return True when a staff carries two distinct voices (polyphony columns or different note counts/pitches)."""
+    for r_top, _, _ in staff_pairs:
+        r_bot = getattr(r_top, "_alt_bottom", None)
+        if r_bot is None:
+            continue
+        if any(d.code == "CHORD_OR_POLYPHONY" for d in r_top.diagnostics):
+            return True
+        t_pos = [it.pos for it in r_top.items if it.kind == "note"]
+        b_pos = [it.pos for it in r_bot.items if it.kind == "note"]
+        if t_pos != b_pos:
+            return True
+    return False
+
+
+def _build_satb_voices(
+    all_groups: list[tuple[list[cvsym.StaffResult], int, int]],
+    key: KeySignature,
+    diagnostics: list[Diagnostic],
+    allow_key_changes: bool = True,
+    allow_meter_changes: bool = True,
+) -> list:
+    """Extract all voices across staves into labelled SATB/multi-voice Voice objects."""
+    max_staves = max((len(g) for g, _, _ in all_groups), default=1)
+    by_staff_idx: dict[int, list[tuple[cvsym.StaffResult, int, int]]] = {k: [] for k in range(max_staves)}
+    for group, pno, si in all_groups:
+        # Share a detected non-zero key signature across staves of the same grand-staff system
+        sys_key = next((r.key_fifths for r in group if r.key_fifths), None)
+        for k, r in enumerate(group):
+            if sys_key is not None and not r.key_fifths:
+                r.key_fifths = sys_key
+                r_bot = getattr(r, "_alt_bottom", None)
+                if r_bot is not None and not r_bot.key_fifths:
+                    r_bot.key_fifths = sys_key
+            by_staff_idx[k].append((r, pno, si))
+
+    voices = []
+    if max_staves == 2:
+        # Standard 2-staff SATB grand staff (staff 0: Soprano/Alto, staff 1: Tenor/Bass)
+        s0, s1 = by_staff_idx[0], by_staff_idx[1]
+        s0_two = _has_distinct_bottom(s0)
+        s1_two = _has_distinct_bottom(s1)
+        specs = [
+            ("S", "Soprano", s0, False, "staff 1 (top)"),
+            *( [("A", "Alto", s0, True, "staff 1 (bottom)")] if s0_two else [] ),
+            *( [("T", "Tenor", s1, False, "staff 2 (top)")] if s1_two else [] ),
+            ("B", "Bass", s1, s1_two, "staff 2 (bottom)" if s1_two else "staff 2"),
+        ]
+    elif max_staves == 4:
+        specs = [
+            ("S", "Soprano", by_staff_idx[0], False, "staff 1"),
+            ("A", "Alto", by_staff_idx[1], False, "staff 2"),
+            ("T", "Tenor", by_staff_idx[2], False, "staff 3"),
+            ("B", "Bass", by_staff_idx[3], False, "staff 4"),
+        ]
+    elif max_staves == 1:
+        s0 = by_staff_idx[0]
+        if _has_distinct_bottom(s0):
+            specs = [
+                ("1", "Voice 1", s0, False, "staff 1 (top)"),
+                ("2", "Voice 2", s0, True, "staff 1 (bottom)"),
+            ]
+        else:
+            specs = [("1", "melody", s0, False, "staff 1")]
+    else:
+        specs = []
+        vnum = 1
+        for k in range(max_staves):
+            sk = by_staff_idx[k]
+            if _has_distinct_bottom(sk):
+                specs.append((str(vnum), f"Staff {k + 1} (top)", sk, False, f"staff {k + 1} (top)"))
+                vnum += 1
+                specs.append((str(vnum), f"Staff {k + 1} (bottom)", sk, True, f"staff {k + 1} (bottom)"))
+                vnum += 1
+            else:
+                specs.append((str(vnum), f"Staff {k + 1}", sk, False, f"staff {k + 1}"))
+                vnum += 1
+
+    for vid, label, pairs, use_bottom, src_staff in specs:
+        sel = [
+            (getattr(r, "_alt_bottom", r) if use_bottom else r, pno, si)
+            for r, pno, si in pairs
+        ]
+        v_diags: list[Diagnostic] = []
+        v = build_voice(
+            sel,
+            key,
+            v_diags if voices else diagnostics,
+            allow_key_changes=allow_key_changes,
+            allow_meter_changes=allow_meter_changes,
+        )
+        v.id = vid
+        v.label = label
+        v.source_staff = src_staff
+        voices.append(v)
+    return voices

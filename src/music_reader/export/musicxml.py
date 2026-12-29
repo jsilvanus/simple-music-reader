@@ -20,15 +20,8 @@ def _base_and_dots(d: Fraction):
     return None, 0
 
 
-def export_musicxml(score: Score, title: str | None = None) -> str:
-    root = ET.Element("score-partwise", version="4.0")
-    work = ET.SubElement(root, "work")
-    ET.SubElement(work, "work-title").text = title or score.metadata.get("title") or "Untitled"
-    plist = ET.SubElement(root, "part-list")
-    sp = ET.SubElement(plist, "score-part", id="P1")
-    ET.SubElement(sp, "part-name").text = "Melody"
-    part = ET.SubElement(root, "part", id="P1")
-    voice = score.melody
+def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
+    part = ET.SubElement(root, "part", id=part_id)
     meter = score.meter
     measures = voice.measures if voice else []
     in_word: dict[int, bool] = {}
@@ -168,6 +161,21 @@ def export_musicxml(score: Score, title: str | None = None) -> str:
                 ET.SubElement(bl, "ending", number=str(m.volta), type="stop")
             if m.repeat_end:
                 ET.SubElement(bl, "repeat", direction="backward")
+
+
+def export_musicxml(score: Score, title: str | None = None) -> str:
+    root = ET.Element("score-partwise", version="4.0")
+    work = ET.SubElement(root, "work")
+    ET.SubElement(work, "work-title").text = title or score.metadata.get("title") or "Untitled"
+    plist = ET.SubElement(root, "part-list")
+    voices = score.voices if len(score.voices) > 1 else [score.melody]
+    for idx, voice in enumerate(voices, start=1):
+        pid = f"P{idx}"
+        sp = ET.SubElement(plist, "score-part", id=pid)
+        pname = (voice.label if (len(score.voices) > 1 and voice and voice.label) else ("Melody" if len(voices) == 1 else f"Voice {idx}"))
+        ET.SubElement(sp, "part-name").text = pname
+    for idx, voice in enumerate(voices, start=1):
+        _write_part(root, f"P{idx}", voice, score)
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'

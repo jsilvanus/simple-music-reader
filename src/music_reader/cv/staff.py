@@ -118,7 +118,7 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
         if idx + n - 1 >= len(centres):
             return False
         d = np.diff(centres[idx : idx + n])
-        if not (d.min() >= 4 and d.max() <= 1.3 * d.min() + 2 and abs(d.max() - d.min()) <= 0.25 * d.mean()):
+        if not (d.min() >= 4 and d.max() <= 1.35 * d.min() + 2 and abs(d.max() - d.min()) <= 0.30 * d.mean()):
             return False
         sn = strengths[idx : idx + n]
         return min(sn) >= 0.25 * max(sn)
@@ -191,15 +191,32 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
             if s.n_lines != 4 or abs(s.spacing - sp5) > 0.25 * sp5:
                 continue
             sp = s.spacing
-            y_above = int(round(s.top - sp))
-            y_below = int(round(s.bottom + sp))
             ref_strength = float(max(rows[max(0, min(h - 1, int(round(y))))] for y in s.lines))
             if ref_strength <= 0:
                 continue
-            if 0 <= y_above < h and rows[y_above] >= 0.45 * ref_strength:
-                staves[k] = Staff([float(y_above)] + list(s.lines), s.x0, s.x1, sp, s.thickness, n_lines=5)
-            elif 0 <= y_below < h and rows[y_below] >= 0.45 * ref_strength:
-                staves[k] = Staff(list(s.lines) + [float(y_below)], s.x0, s.x1, sp, s.thickness, n_lines=5)
+            win = max(3, int(round(0.28 * sp)))
+
+            def _find_line_near(y_est: float) -> float | None:
+                ya = max(0, int(round(y_est)) - win)
+                yb = min(h, int(round(y_est)) + win + 1)
+                if yb <= ya:
+                    return None
+                seg = rows[ya:yb]
+                if seg.max() < 0.45 * ref_strength:
+                    return None
+                pk = ya + int(np.argmax(seg))
+                p0, p1 = max(ya, pk - 2), min(yb, pk + 3)
+                sub = rows[p0:p1]
+                return float((np.arange(p0, p1) * sub).sum() / max(1e-6, sub.sum()))
+
+            ya_c = _find_line_near(s.top - sp5)
+            yb_c = _find_line_near(s.bottom + sp5)
+            if ya_c is not None:
+                new_lines = [ya_c] + list(s.lines)
+                staves[k] = Staff(new_lines, s.x0, s.x1, float(np.diff(new_lines).mean()), s.thickness, n_lines=5)
+            elif yb_c is not None:
+                new_lines = list(s.lines) + [yb_c]
+                staves[k] = Staff(new_lines, s.x0, s.x1, float(np.diff(new_lines).mean()), s.thickness, n_lines=5)
     for k, s in enumerate(staves):
         s.index = s.uid = k
     return staves, line_mask
@@ -309,19 +326,24 @@ def remove_ledger_lines(res: np.ndarray, staves: list[Staff]) -> tuple[np.ndarra
         sp = s.spacing
         ya, yb = int(max(0, s.top - 5 * sp)), int(min(res.shape[0] - 1, s.bottom + 5 * sp))
         xa, xb = max(0, s.x0), min(res.shape[1], s.x1 + 1)
-        roi = res[ya:yb, xa:xb].copy()
-        # blank the staff itself: only look outside the five lines
-        roi[int(s.top - ya - s.thickness) : int(s.bottom - ya + s.thickness) + 1, :] = 0
-        klen = max(5, int(1.45 * sp))
-        opened = cv2.morphologyEx(roi, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (klen, 1)))
-        n, lab, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
-        for i in range(1, n):
-            x, y, w, h, _a = stats[i]
-            if h <= max(2.0, 0.5 * sp) and w <= 3.2 * sp:
-                yc = ya + y + h / 2.0
-                # must sit on the staff's half-space grid (even position) within tolerance
-                pos = s.position(yc)
-                if abs(pos - round(pos)) <= 0.45 and int(round(pos)) % 2 == 0:
-                    ledgers.append(Ledger(xa + x, xa + x + w, yc, s.uid))
-                    res = _erase_strip(res, orig, ya + y - 1, ya + y + h, xa + x - 1, xa + x + w + 1)
+        # Two passes: standard 1.45*sp first (peels ledger lines cleanly from noteheads sitting on them),
+        # then a 1.15*sp pass for shorter bare ledger lines (e.g. above bass staff under tenor D4/E4).
+        for klen_f, max_h_f in ((1.45, 0.5), (1.15, 0.38)):
+            roi = res[ya:yb, xa:xb].copy()
+            # blank the staff itself: only look outside the five lines
+            roi[int(s.top - ya - s.thickness) : int(s.bottom - ya + s.thickness) + 1, :] = 0
+            klen = max(5, int(klen_f * sp))
+            opened = cv2.morphologyEx(roi, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (klen, 1)))
+            n, lab, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+            for i in range(1, n):
+                x, y, w, h, _a = stats[i]
+                if h <= max(2.0, max_h_f * sp) and w <= 3.2 * sp:
+                    yc = ya + y + h / 2.0
+                    # must sit on the staff's half-space grid (even position) within tolerance
+                    pos = s.position(yc)
+                    if abs(pos - round(pos)) <= 0.45 and int(round(pos)) % 2 == 0:
+                        if any(l.staff == s.uid and abs(l.y - yc) <= 0.35 * sp and min(l.x1, xa + x + w) >= max(l.x0, xa + x) for l in ledgers):
+                            continue
+                        ledgers.append(Ledger(xa + x, xa + x + w, yc, s.uid))
+                        res = _erase_strip(res, orig, ya + y - 1, ya + y + h, xa + x - 1, xa + x + w + 1)
     return res, ledgers
