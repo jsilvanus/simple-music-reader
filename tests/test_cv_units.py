@@ -1250,3 +1250,137 @@ def test_mid_system_time_change_rejects_stemmed_note_after_barline():
     r = analyze_staff(staff, [clef, bar, note], [], 1, 0, [], None, "top")
     assert not any(it.kind == "time_change" for it in r.items)
     assert any(it.kind == "note" for it in r.items)
+
+
+def test_staff_position_piecewise_uneven_lines():
+    # Alternating 14px / 18px gaps (as produced when upscaling low-res PNGs)
+    lines = [100.0, 114.0, 132.0, 146.0, 164.0]
+    s = cvstaff.Staff(lines=lines, x0=0, x1=400, spacing=16.0, thickness=2.0)
+    for idx, y in enumerate(lines):
+        expected_pos = 2 * (4 - idx)
+        assert abs(s.position(y) - expected_pos) < 1e-6
+        assert abs(s.y_of(expected_pos) - y) < 1e-6
+    # Space midpoints between uneven lines map cleanly to odd half-spaces
+    for idx in range(4):
+        mid_y = (lines[idx] + lines[idx + 1]) / 2.0
+        expected_pos = 2 * (4 - idx) - 1
+        assert abs(s.position(mid_y) - expected_pos) < 1e-6
+        assert abs(s.y_of(expected_pos) - mid_y) < 1e-6
+    # Outside the staff extrapolates linearly by spacing / 2
+    assert abs(s.position(84.0) - 10.0) < 1e-6
+    assert abs(s.position(180.0) - (-2.0)) < 1e-6
+
+
+def test_find_heads_splits_touching_harmonic_second():
+    import cv2
+    from music_reader.cv.symbols import Comp, find_heads
+
+    sp = 16.0
+    img = np.zeros((116, 36), dtype=np.uint8)
+    # Central vertical opposing stems
+    img[:, 16:19] = 255
+    # Left head slightly higher (y=50), right head slightly lower (y=58): touching harmonic second
+    cv2.ellipse(img, (10, 50), (9, 7), -15, 0, 360, 255, -1)
+    cv2.ellipse(img, (25, 58), (9, 7), -15, 0, 360, 255, -1)
+    m = img > 0
+    c = Comp(1, 100, 100, 136, 216, int(m.sum()), m)
+    hs = find_heads(c, sp)
+    assert len(hs) == 2
+    hs.sort(key=lambda h: h.cx)
+    assert hs[0].cy < hs[1].cy - 3.0
+
+
+def test_count_flags_ignores_distant_stray_ink_and_left_side_on_narrow_note():
+    from music_reader.cv.symbols import Comp, Head, _count_flags
+
+    sp = 16.0
+    # 1. Wide beamed component: single 8th beam at tip (y=0..8) + stray lower-voice ink at y=26..32 (>0.70*sp gap)
+    m = np.zeros((70, 60), dtype=bool)
+    m[0:60, 14:17] = True       # up-stem at x=15
+    m[0:8, 14:58] = True        # single 8th beam
+    m[26:32, 18:55] = True      # stray ink separated by 18px = 1.125*sp white gap
+    h = Head(108.0, 160.0, 100.0, 153.0, 117.0, 167.0, 1.0, False)
+    c = Comp(1, 100, 100, 160, 170, int(m.sum()), m)
+    assert _count_flags(c, h, "up", (115, 100), sp, col_heads=[h]) == 1
+
+    # 2. Stacked two-voice quarter-note column: peer head at bottom of stem is NOT counted as a flag
+    m2 = np.zeros((96, 19), dtype=bool)
+    m2[:, 14:17] = True
+    m2[80:95, 2:16] = True  # lower peer notehead at bottom of stem
+    h2 = Head(109.0, 140.0, 100.0, 133.0, 118.0, 147.0, 1.0, False)
+    h_low = Head(109.0, 187.5, 100.0, 180.0, 118.0, 195.0, 1.0, False)
+    c2 = Comp(2, 100, 100, 119, 196, int(m2.sum()), m2)
+    assert _count_flags(c2, h2, "down", (115, 195), sp, col_heads=[h2, h_low]) == 0
+
+
+def test_classify_rest_rejects_top_line_bar_and_accepts_upscaled_quarter_rest():
+    from fractions import Fraction
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _classify_rest
+
+    sp = 16.0
+    staff = NS(lines=[100.0, 116.0, 132.0, 148.0, 164.0], top=100.0, bottom=164.0, spacing=sp)
+    # Beam fragment sitting on top line (lines[0]=100) must NOT be misclassified as a whole rest
+    bar_m = np.ones((7, 22), dtype=bool)
+    top_bar = Comp(1, 50, 97, 72, 104, int(bar_m.sum()), bar_m)
+    assert _classify_rest(top_bar, staff) is None
+
+    # Genuine whole rest hanging directly beneath lines[1]=116
+    wrest = Comp(2, 50, 116, 72, 123, int(bar_m.sum()), bar_m)
+    assert _classify_rest(wrest, staff) == ("whole rest", Fraction(1))
+
+    # Upscaled quarter rest (1.15*sp x 3.1*sp) with one 0.68*h vertical zigzag column (< 0.75*h)
+    q_m = np.zeros((50, 18), dtype=bool)
+    q_m[8:42, 9:11] = True  # 34/50 = 0.68*h run
+    q_m[2:14, 4:9] = True
+    q_m[36:48, 11:16] = True
+    qrest = Comp(3, 90, 106, 108, 156, int(q_m.sum()), q_m)
+    assert _classify_rest(qrest, staff) == ("quarter rest", Fraction(1, 4))
+
+
+def test_same_component_thin_beam_recovered():
+    import cv2
+    from fractions import Fraction
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, analyze_staff
+
+    sp = 12.0
+    staff = NS(
+        index=0, lines=[20.0, 32.0, 44.0, 56.0, 68.0], spacing=sp,
+        top=20.0, bottom=68.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=48.0,
+        position=lambda y: (68.0 - y) / 6.0, y_of=lambda p: 68.0 - p * 6.0,
+    )
+    clef = Comp(0, 10, 8, 36, 80, 700, np.ones((72, 26), bool))
+    # Two D4 notes joined at stem tips by a thin 1px beam (as left after staff-line removal on a line)
+    img = np.zeros((44, 52), dtype=np.uint8)
+    cv2.ellipse(img, (6, 38), (6, 5), -20, 0, 360, 255, -1)
+    cv2.ellipse(img, (44, 38), (6, 5), -20, 0, 360, 255, -1)
+    img[0:38, 11:13] = 255
+    img[0:38, 49:51] = 255
+    img[0:1, 11:51] = 255  # 1px beam surviving staff-line removal (< 0.15*sp)
+    m = img > 0
+    c = Comp(1, 100, 36, 152, 80, int(m.sum()), m)
+    r = analyze_staff(staff, [clef, c], [], 1, 0, [], None, "top")
+    notes = [it for it in r.items if it.kind == "note"]
+    assert len(notes) == 2
+    assert [n.duration for n in notes] == [Fraction(1, 8), Fraction(1, 8)]
+
+
+def test_cautionary_time_signature_after_final_barline_not_rest():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=200.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    bar = Comp(1, 175, 20, 177, 60, 80, np.ones((40, 2), bool))
+    # Cautionary two-part time signature after the final barline (no notes follow)
+    d_top = Comp(2, 182, 21, 194, 39, 100, np.ones((18, 12), bool))
+    d_bot = Comp(3, 182, 41, 194, 59, 100, np.ones((18, 12), bool))
+    r = analyze_staff(staff, [clef, bar, d_top, d_bot], [], 1, 0, [], None, "top")
+    assert not any(it.kind == "rest" for it in r.items)
+    assert not any(it.kind == "time_change" for it in r.items)

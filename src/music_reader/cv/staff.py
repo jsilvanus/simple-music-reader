@@ -40,11 +40,41 @@ class Staff:
         return self.bottom - self.top
 
     def position(self, y: float) -> float:
-        """Vertical position in half-spaces above the bottom line (0 = bottom line, 8 = top line)."""
+        """Vertical position in half-spaces above the bottom line (0 = bottom line, 8 = top line).
+
+        Interpolates piecewise between adjacent detected staff lines inside the staff so slightly
+        uneven line spacing (e.g. upscaled low-resolution images or scans) does not skew pitches
+        or confidence; extrapolates linearly using ``self.spacing / 2`` outside the staff.
+        """
+        lines = self.lines
+        n = len(lines)
+        if n >= 2:
+            if y <= lines[0]:
+                return 2.0 * (n - 1) + (lines[0] - y) / (self.spacing / 2.0)
+            if y >= lines[-1]:
+                return (lines[-1] - y) / (self.spacing / 2.0)
+            for i in range(n - 1):
+                if lines[i] <= y <= lines[i + 1]:
+                    span = lines[i + 1] - lines[i]
+                    if span > 0:
+                        return 2.0 * (n - 1 - i) - 2.0 * (y - lines[i]) / span
+                    return 2.0 * (n - 1 - i)
         return (self.bottom - y) / (self.spacing / 2.0)
 
     def y_of(self, position: int) -> float:
-        return self.bottom - position * self.spacing / 2.0
+        lines = self.lines
+        n = len(lines)
+        max_pos = 2 * (n - 1)
+        if n >= 2 and 0 <= position <= max_pos:
+            idx_from_top = (max_pos - position) / 2.0
+            lo = int(np.floor(idx_from_top))
+            hi = int(np.ceil(idx_from_top))
+            if lo == hi:
+                return float(lines[lo])
+            return float(lines[lo] + (idx_from_top - lo) * (lines[hi] - lines[lo]))
+        if n >= 2 and position > max_pos:
+            return float(lines[0] - (position - max_pos) * self.spacing / 2.0)
+        return float(self.bottom - position * self.spacing / 2.0)
 
 
 def binarize(gray: np.ndarray) -> np.ndarray:

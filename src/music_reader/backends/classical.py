@@ -351,6 +351,8 @@ class ClassicalBackend:
             groups = cvstaff.group_systems(r_staves, r_bw)
             for a, b in zip(r_staves, r_staves[1:]):
                 if a.system != b.system and (b.top - a.bottom) < 9 * a.spacing:
+                    if len(groups[a.system]) >= 2 and len(groups[b.system]) >= 2:
+                        continue  # consecutive already-grouped grand staves on a compact page
                     score.diagnostics.append(Diagnostic("POSSIBLY_UNGROUPED_STAVES", "warning",
                         "two staves are close together but not joined by a system line; they are treated as separate systems",
                         Source(pno, None, len(systems) + b.system)))

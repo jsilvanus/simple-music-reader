@@ -103,10 +103,39 @@ def find_heads(c: Comp, sp: float) -> list[Head]:
                 heads.append(Head(c.x0 + x + w / 2 - pad, c.y0 + (ya + yb) / 2 - pad, c.x0 + x - pad, c.y0 + ya - pad,
                                   c.x0 + x + w - pad, c.y0 + yb - pad, ink, ink < 0.8))
             continue
+        if (c.h >= 2.8 * sp and 1.75 * sp < w <= 2.8 * sp
+                and 0.95 * sp <= h <= 2.2 * sp and 1.1 * sp * sp <= a <= 4.5 * sp * sp):
+            # two heads side-by-side (a harmonic second in two voices touching across a shared stem): split left/right
+            region_mask = lab == i
+            ww = max(3, int(round(0.95 * sp)))
+            pair: list[Head] = []
+            for left in (True, False):
+                xa, xb = (x, min(x + w, x + ww)) if left else (max(x, x + w - ww), x + w)
+                sub_reg = region_mask[y : y + h, xa:xb]
+                ys_sub = np.nonzero(sub_reg.any(axis=1))[0]
+                if not len(ys_sub):
+                    continue
+                ya, yb = y + int(ys_sub[0]), y + int(ys_sub[-1]) + 1
+                if not (0.60 * sp <= yb - ya <= 1.65 * sp):
+                    continue
+                box = m[ya:yb, xa:xb] > 0
+                inside = np.zeros(box.shape, np.uint8)
+                cv2.ellipse(inside, (box.shape[1] // 2, box.shape[0] // 2),
+                            (max(1, box.shape[1] // 2 - 1), max(1, box.shape[0] // 2 - 1)), 0, 0, 360, 1, -1)
+                ink = float(box[inside > 0].mean()) if inside.any() else 0.0
+                if ink < 0.40:
+                    continue
+                cy_sub = y + float(np.nonzero(sub_reg)[0].mean())
+                pair.append(Head(c.x0 + (xa + xb) / 2 - pad, c.y0 + cy_sub - pad,
+                                 c.x0 + xa - pad, c.y0 + ya - pad, c.x0 + xb - pad, c.y0 + yb - pad, ink, ink < 0.8))
+            if len(pair) == 2 and abs(pair[0].cy - pair[1].cy) >= 0.25 * sp:
+                heads.extend(pair)
+                continue
         if not (0.45 * sp * sp <= a <= 2.4 * sp * sp and 0.70 * sp <= w <= 2.0 * sp and 0.70 * sp <= h <= 1.7 * sp):
             continue
         region = (lab == i).astype(np.uint8)
-        if not _head_like_orientation(region):
+        solid_head = w >= 0.95 * sp and h <= 1.45 * w and a / (w * h) >= 0.65
+        if not solid_head and not _head_like_orientation(region):
             continue  # e.g. a steep flag stroke
         ink = float((m[lab == i] > 0).mean())
         if ink >= 0.8 and h < 0.90 * sp and int((m[y : y + h, x : x + w] > 0).sum(axis=0).max()) < 0.72 * sp:
@@ -590,7 +619,37 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     else:
         res.key_fifths = 0
     header_end = last_x1
+    def _is_header_note(c: Comp) -> bool:
+        if c.w > 1.8 * sp:
+            return False
+        # A single stemmed note has a thin stem (<= 0.40 sp wide) in one vertical end and a head in the other;
+        # stacked time-signature digits and C/C| are wide in both halves.
+        band_h = max(2, int(round(0.35 * c.h)))
+        def _span_w(sub: np.ndarray) -> float:
+            ws = []
+            for r in range(sub.shape[0]):
+                xs = np.nonzero(sub[r])[0]
+                if len(xs):
+                    ws.append(int(xs[-1] - xs[0] + 1))
+            return float(np.median(ws)) if ws else 0.0
+        if min(_span_w(c.mask[:band_h]), _span_w(c.mask[-band_h:])) > 0.45 * sp:
+            return False
+        if any(_find_stem(c, h, sp)[0] is not None for h in heads_of(c)):
+            return True
+        return any(
+            c.x0 - 0.5 * sp <= h.cx <= c.x1 + 0.5 * sp
+            and c.y0 - 0.5 * sp <= h.cy <= c.y1 + 0.5 * sp
+            and _find_stem(c, h, sp)[0] is not None
+            for h in (holes or [])
+            if not h.half
+        )
+
     read = _read_time_block(tail, idx, header_end, staff) if idx < len(tail) else None
+    if read is not None and idx < len(tail):
+        r_text, _r_conf, r_lbl, _r_bb, _r_end, r_used = read
+        if r_lbl not in ("common time 4/4", "cut time 2/2"):
+            if (r_used == 1 and _is_header_note(tail[idx])) or r_text.split("+")[0].endswith("/1"):
+                read = None
     if idx < len(tail):
         s0 = tail[idx]
         if read is not None:
@@ -628,7 +687,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 idx = tail.index(cluster[-1]) + 1
             elif (s0.x0 - header_end <= 3.0 * sp and looks_like_time(s0)
                   and classify_accidental(s0, sp) is None
-                  and not any(not h.hollow for h in heads_of(s0))):
+                  and not _is_header_note(s0)):
                 res.time_sig_seen = True  # two touching digits whose reading failed
                 _mark(res, "time", s0.bbox, "time signature (digits not read)")
                 header_end = s0.x1
@@ -744,7 +803,9 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 continue
             if min(abs(hh.cy - c.y0), abs(hh.cy - c.y1)) > y_pad:
                 continue
-            line = min(staff.lines, key=lambda ly: abs(hh.cy - ly))
+            staff_ledgers = [l.y for l in (ledgers or []) if l.staff == staff.uid and l.x0 - 0.6 * sp <= hh.cx <= l.x1 + 0.6 * sp]
+            cand_lines = list(staff.lines) + staff_ledgers
+            line = min(cand_lines, key=lambda ly: abs(hh.cy - ly))
             if abs(hh.cy - line) <= 0.6 * sp:
                 cand = Head(hh.cx, float(line), hh.x0, line - 0.5 * sp, hh.x1, line + 0.5 * sp, 0.6, True)
                 if _find_stem(c, cand, sp)[0] is not None:
@@ -868,6 +929,17 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                     mid_time_boxes.append(tbbox)
                     res.items.append(Item("time_change", float(tbbox[0]), tbbox, conf, content[t_idx].id, meter=primary))
                     _mark(res, "time", tbbox, label, conf)
+            elif (staff.x1 - bx1 <= 3.5 * sp
+                  and not any(comp_heads.get(o.id) for o in content if o.x0 >= bx1 - 0.2 * sp)
+                  and not any(h.cx >= bx1 - 0.2 * sp for h in all_holes)):
+                # Cautionary time signature printed after the final barline of a system (no notes follow it).
+                caut = _time_cluster(content, t_idx, float(bx1), staff)
+                if caut:
+                    for c in caut:
+                        mid_time_ids.add(c.id)
+                    cbbox = (min(c.x0 for c in caut), min(c.y0 for c in caut), max(c.x1 for c in caut), max(c.y1 for c in caut))
+                    mid_time_boxes.append(cbbox)
+                    _mark(res, "time", cbbox, "cautionary time")
     fermatas, fermata_ids = _detect_fermatas(content, staff)
     volta_brackets, volta_ids = _detect_voltas(content, bar_items, staff)
     segnos, segno_ids = _detect_segno(content, staff)
@@ -962,8 +1034,42 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         if it is not None:
             notes.append(it)
 
-    # Reattach notes whose stem tip was severed by staff-line removal from an adjacent beamed component.
+    # Recover beams that sit directly on a staff line (where line removal thinned them below _count_flags's
+    # 0.15*sp run threshold): two solid same-stem notes in one wide component with ink bridging their stem tips.
     comp_by_id = {c.id: c for c in content}
+    for nb in notes:
+        if nb.hollow or nb.flags != 0 or nb.stem not in ("up", "down") or id(nb) not in note_tips:
+            continue
+        cb = comp_by_id.get(nb.comp)
+        if cb is None or cb.w < 2.0 * sp:
+            continue
+        tx1, ty1 = note_tips[id(nb)]
+        for na in notes:
+            if na is nb or na.comp != nb.comp or na.hollow or na.stem != nb.stem or id(na) not in note_tips:
+                continue
+            if abs(na.x - nb.x) < 1.2 * sp:
+                continue
+            tx2, ty2 = note_tips[id(na)]
+            x_lo = max(0, int(round(min(tx1, tx2))) - cb.x0)
+            x_hi = min(cb.w - 1, int(round(max(tx1, tx2))) - cb.x0)
+            if x_hi - x_lo < max(4, int(0.8 * sp)):
+                continue
+            band_r = max(2, int(round(0.45 * sp)))
+            hit = 0
+            total = x_hi - x_lo + 1
+            for rx in range(x_lo, x_hi + 1):
+                t_frac = (rx - x_lo) / max(1, x_hi - x_lo)
+                y_line = (ty1 + t_frac * (ty2 - ty1)) if tx1 <= tx2 else (ty2 + t_frac * (ty1 - ty2))
+                ry0 = max(0, int(round(y_line)) - cb.y0 - band_r)
+                ry1 = min(cb.h, int(round(y_line)) - cb.y0 + band_r + 1)
+                if ry1 > ry0 and cb.mask[ry0:ry1, rx].any():
+                    hit += 1
+            if hit >= 0.78 * total:
+                nb.flags = max(1, na.flags)
+                nb.duration = Fraction(1, 4 * 2**nb.flags)
+                break
+
+    # Reattach notes whose stem tip was severed by staff-line removal from an adjacent beamed component.
     beamed_notes = [n for n in notes if not n.hollow and n.flags >= 1 and n.stem in ("up", "down") and n.comp in comp_by_id and comp_by_id[n.comp].w >= 2.2 * sp]
     if beamed_notes:
         for nb in notes:
@@ -1765,20 +1871,46 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
     raw_gaps = [r for r in range(max(1, int(mid0 - 0.35 * sp)), min(raw_canvas.shape[0] - 1, int(mid0 + 0.35 * sp)) + 1) if raw_ink[r] == 0]
     bridge_bands = [b for k, b in enumerate(bands) if not (raw_gaps and k == 2)]
     _bridge_bands(canvas, bridge_bands)  # the flat stroke of a 2, 5 or 6 lying on a staff line went with the line
-    # the two rows meet around the middle line: cut at the emptiest row near it (touching digits join at one point)
-    mid = mid0
-    ink = canvas.sum(axis=1)
-    gaps = [r for r in range(max(1, int(mid - 0.6 * sp)), min(canvas.shape[0] - 1, int(mid + 0.6 * sp)) + 1) if ink[r] == 0]
-    if gaps:
-        mid = min(gaps, key=lambda r: abs(r - mid))
-    else:  # the rows touch: cut where they are joined, the thinnest row close to the middle line
-        near = range(max(1, int(mid - 0.3 * sp)), min(canvas.shape[0] - 1, int(mid + 0.3 * sp)) + 1)
-        if not near:
+    # Try unbridged residual cut at the exact middle staff line first: _normalise already zeros out staff-line
+    # bands and _fit_rows extends digit edges to bands[2], whereas shifting mid above bands[2] drops bands[2]
+    # from the numerator and bridging across bands can close the open sides of bold '3'/'2' into '8'.
+    # Keep bridged canvas as fallback for eroded scans where staff-line removal broke a digit apart.
+    def _split_mid(mat: np.ndarray, prefer_mid0: bool = False) -> int | None:
+        ink_r = mat.sum(axis=1)
+        if prefer_mid0 and 1 <= mid0 < mat.shape[0] - 1 and mat[:mid0].any() and mat[mid0:].any():
+            if ink_r[mid0] == 0 or (mid0 > 0 and ink_r[mid0 - 1] == 0) or (mid0 + 1 < mat.shape[0] and ink_r[mid0 + 1] == 0):
+                return mid0
+        g_rows = [r for r in range(max(1, int(mid0 - 0.6 * sp)), min(mat.shape[0] - 1, int(mid0 + 0.6 * sp)) + 1) if ink_r[r] == 0]
+        if g_rows:
+            return min(g_rows, key=lambda r: abs(r - mid0))
+        near_r = range(max(1, int(mid0 - 0.3 * sp)), min(mat.shape[0] - 1, int(mid0 + 0.3 * sp)) + 1)
+        if not near_r:
             return None
-        mid = int(min(near, key=lambda r: (ink[r] + 1.5 * abs(r - mid), abs(r - mid))))
+        return int(min(near_r, key=lambda r: (ink_r[r] + 1.5 * abs(r - mid0), abs(r - mid0))))
+
+    raw_mid = _split_mid(raw_canvas, prefer_mid0=True)
+    raw_reading = None
+    if raw_mid is not None:
+        r_up = tuple((b0, min(b1, raw_mid - 1)) for b0, b1 in bands if b0 < raw_mid)
+        r_down = tuple((max(b0, raw_mid) - raw_mid, b1 - raw_mid) for b0, b1 in bands if b1 >= raw_mid)
+        raw_reading = cvdigits.read_time_signature(raw_canvas[:raw_mid], raw_canvas[raw_mid:], r_up, r_down)
+
+    mid = _split_mid(canvas, prefer_mid0=True)
+    if mid is None:
+        return None
+    gaps = [r for r in range(max(1, int(mid0 - 0.6 * sp)), min(canvas.shape[0] - 1, int(mid0 + 0.6 * sp)) + 1) if canvas.sum(axis=1)[r] == 0]
     up = tuple((b0, min(b1, mid - 1)) for b0, b1 in bands if b0 < mid)
     down = tuple((max(b0, mid) - mid, b1 - mid) for b0, b1 in bands if b1 >= mid)
-    reading = cvdigits.read_time_signature(canvas[:mid], canvas[mid:], up, down)
+    br_reading = cvdigits.read_time_signature(canvas[:mid], canvas[mid:], up, down)
+
+    raw_ok = raw_reading is not None and raw_reading.score >= TIME_MIN_SCORE and raw_reading.margin >= TIME_MIN_MARGIN
+    br_ok = br_reading is not None and br_reading.score >= TIME_MIN_SCORE and br_reading.margin >= TIME_MIN_MARGIN
+    if raw_ok and (not br_ok or raw_reading.score >= br_reading.score):
+        reading = raw_reading
+    elif br_ok:
+        reading = br_reading
+    else:
+        reading = raw_reading if (raw_reading is not None and (br_reading is None or raw_reading.score >= br_reading.score)) else br_reading
     single_ok = reading is not None and reading.score >= TIME_MIN_SCORE and reading.margin >= TIME_MIN_MARGIN
     # Dual/alternating printed time signature side-by-side (e.g. 2/2 3/2, 2/4 3/4, 3/4 2/2 in hymnals)
     cw = raw_canvas.shape[1]
@@ -2124,7 +2256,7 @@ def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res
     # A shared unison head only has both stems when there is no vertically stacked peer head in the same component.
     has_vertical_peer = bool(col_heads and any(o is not h and abs(o.cy - h.cy) >= 0.7 * sp for o in col_heads))
     both_stems = _has_both_stems(c, h, sp) if (c is not None and stem is not None and not has_vertical_peer) else False
-    flags = _count_flags(c, h, stem, tip_pt, sp) if stem else 0
+    flags = _count_flags(c, h, stem, tip_pt, sp, col_heads=col_heads) if stem else 0
     if stem is None:
         dur = Fraction(1) if hollow else Fraction(1, 4)
         if not hollow:
@@ -2216,14 +2348,18 @@ def _has_both_stems(c: Comp, h: Head, sp: float) -> bool:
     return (max_up - half) >= 1.5 * sp and (max_down - half) >= 1.5 * sp
 
 
-def _count_flags(c: Comp, h: Head, direction: str, tip, sp: float) -> int:
+def _count_flags(c: Comp, h: Head, direction: str, tip, sp: float,
+                 col_heads: Optional[list[Head]] = None) -> int:
     """Count flag/beam strokes beside the stem near its tip.
 
     A beam is half a spacing thick and the next one starts a quarter spacing further in; on a coarse or blurred scan
     the gap closes and two beams look like one run twice as thick, so a run counts as one stroke per 0.75 spacing."""
     sx, tip_y = tip
     m = c.mask
-    def _scan_offset(offset_sp: float, max_k: int, skip_head: bool) -> int:
+    head_bands = [(o.y0 - 0.25 * sp, o.y1 + 0.25 * sp) for o in (col_heads or [h])]
+    max_gap = max(2, int(round(0.70 * sp)))
+
+    def _scan_offset(offset_sp: float, max_k: int) -> int:
         res_best = 0
         for side in (-1, 1):
             x = int(round(sx + side * offset_sp * sp - c.x0))
@@ -2231,7 +2367,7 @@ def _count_flags(c: Comp, h: Head, direction: str, tip, sp: float) -> int:
                 continue
             y_tip = int(tip_y - c.y0)
             step = 1 if direction == "up" else -1  # walk from the tip toward the head
-            n_runs, inrun, run_len = 0, False, 0
+            n_runs, inrun, run_len, gap_len = 0, False, 0, 0
 
             def close(rlen):
                 return max(1, int(round((rlen / sp + 0.25) / 0.75))) if rlen >= 0.15 * sp else 0
@@ -2240,27 +2376,33 @@ def _count_flags(c: Comp, h: Head, direction: str, tip, sp: float) -> int:
                 y = y_tip + step * k
                 if not 0 <= y < c.h:
                     break
-                if skip_head and h.y0 - 0.25 * sp <= c.y0 + y <= h.y1 + 0.25 * sp:
+                py = c.y0 + y
+                if any(ya <= py <= yb for ya, yb in head_bands):
                     if inrun:
                         n_runs += close(run_len)
                     inrun, run_len = False, 0
-                    continue
+                    break
                 if m[y, x]:
                     run_len += 1
                     inrun = True
+                    gap_len = 0
                 else:
                     if inrun:
                         n_runs += close(run_len)
-                    inrun, run_len = False, 0
+                        inrun, run_len = False, 0
+                    if n_runs > 0:
+                        gap_len += 1
+                        if gap_len > max_gap:
+                            break
             if inrun:
                 n_runs += close(run_len)
             res_best = max(res_best, n_runs)
         return res_best
 
-    best = _scan_offset(0.55, int(2.2 * sp), skip_head=False)
+    best = _scan_offset(0.55, int(2.2 * sp))
     if best == 0:
         # Flags whose inner curve is grazed by a removed staff line still show their outer hook at ~0.70 sp.
-        best = _scan_offset(0.70, int(1.8 * sp), skip_head=True)
+        best = _scan_offset(0.70, int(1.8 * sp))
     return min(best, 3)
 
 
@@ -2359,10 +2501,12 @@ def _classify_rest(c: Comp, staff: Staff):
     if 0.9 * sp <= c.w <= 1.8 * sp and 0.25 * sp <= c.h <= 0.8 * sp and solid >= 0.8:
         top_gap = abs(c.y0 - staff.lines[1])
         bottom_gap = abs(c.y1 - staff.lines[2])
-        return ("whole rest", Fraction(1)) if top_gap < bottom_gap else ("half rest", Fraction(1, 2))
+        if (staff.lines[1] - 0.35 * sp <= c.y0 and c.y1 <= staff.lines[2] + 0.35 * sp
+                and min(top_gap, bottom_gap) <= 0.35 * sp):
+            return ("whole rest", Fraction(1)) if top_gap < bottom_gap else ("half rest", Fraction(1, 2))
     if c.w <= 1.6 * sp:
         if (2.4 * sp <= c.h <= 4.2 * sp and c.y0 >= staff.top - 0.6 * sp and c.y1 <= staff.bottom + 0.6 * sp
-                and not strokes(c, 0.65)):
+                and not strokes(c, 0.75)):
             return "quarter rest", Fraction(1, 4)
         if 1.2 * sp <= c.h < 2.4 * sp and not strokes(c, 0.55):
             return "eighth rest", Fraction(1, 8)
