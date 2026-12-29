@@ -193,7 +193,7 @@ def classify_digit(mask: np.ndarray, bands: tuple[tuple[int, int], ...] = ()) ->
         return []
     ratio_bucket = int(round(stroke_ratio(mask) * 100 / 3) * 3)
     feat, weight = _normalise(mask, bands)
-    holes = hole_count(mask, min_area=max(2.0, 0.004 * mask.shape[0] * mask.shape[0]))
+    holes = hole_count(mask, min_area=max(2.0, 0.012 * mask.shape[0] * mask.shape[0]))
     h, w = mask.shape
     # Identify rows not affected by removed staff-line bands so empty regions reflect true glyph shape.
     reliable = np.ones(h, dtype=bool)
@@ -238,9 +238,15 @@ def classify_digit(mask: np.ndarray, bands: tuple[tuple[int, int], ...] = ()) ->
         open_mid_right and up_l_corner is not None and up_l_corner <= 0.36
     )
     # Wide flat bottom bar + open lower-middle right + solid top-right -> strongly 2 (not 8 or 0)
+    bot_solid_row = float(mask[max(0, int(0.70 * h)) : max(1, int(0.92 * h)), :].mean(axis=1).max()) if h >= 8 else 0.0
+    low_r_2 = _band_density(0.58, 0.76, 0.64, 1.00, use_rel=True)
     flat_bot_2 = (
-        bot_span >= 0.75 and low_r is not None and low_r <= 0.12
+        bot_span >= 0.75
         and up_r is not None and up_r >= 0.30
+        and (
+            (low_r is not None and low_r <= 0.12)
+            or (bot_solid_row >= 0.85 and low_r_2 is not None and low_r_2 <= 0.35)
+        )
     )
 
     ranked = []

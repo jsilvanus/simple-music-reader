@@ -109,6 +109,7 @@ def build_voice(
     prev_tied: Optional[Event] = None
     active_key = key
     active_clef: Optional[str] = None
+    active_meter: Optional[str] = None
 
     def close():
         nonlocal measure, state
@@ -128,6 +129,12 @@ def build_voice(
         if allow_key_changes and res.key_fifths is not None and res.key_fifths != active_key.fifths:
             active_key = KeySignature(res.key_fifths, active_key.mode)
             measure.key_fifths = res.key_fifths
+        if allow_meter_changes and res.time_signature is not None:
+            if active_meter is None:
+                active_meter = res.time_signature
+            elif res.time_signature != active_meter:
+                active_meter = res.time_signature
+                measure.meter = Meter.parse(res.time_signature)
         for it in res.items:
             src = Source(page, it.bbox, system, res.staff.index, it.comp)
             if it.kind == "key_change":
@@ -142,6 +149,7 @@ def build_voice(
                 continue
             if it.kind == "time_change":
                 if allow_meter_changes and it.meter is not None:
+                    active_meter = it.meter
                     measure.meter = Meter.parse(it.meter)
                 continue
             base = CLEF_BASE.get(active_clef, BASE_TREBLE)

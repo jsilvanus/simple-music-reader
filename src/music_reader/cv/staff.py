@@ -297,12 +297,13 @@ def remove_staff_lines(bw: np.ndarray, staves: list[Staff], line_mask: np.ndarra
     for s in staves:
         for yc in s.lines:
             a, b = int(np.floor(yc - s.thickness / 2 - 0.5)), int(np.ceil(yc + s.thickness / 2 + 0.5))
-            res = _erase_strip(res, bw, a, b, s.x0 - 2, s.x1 + 3, thickness=s.thickness, min_beam_w=max(6, int(round(0.8 * s.spacing))))
+            res = _erase_strip(res, bw, a, b, s.x0 - 2, s.x1 + 3, thickness=s.thickness,
+                               min_beam_w=max(6, int(round(0.8 * s.spacing))), sp=s.spacing)
     return res
 
 
 def _erase_strip(res: np.ndarray, orig: np.ndarray, a: int, b: int, xa: int, xb: int, tol: int = 1,
-                 thickness: float = 1.5, min_beam_w: int = 8) -> np.ndarray:
+                 thickness: float = 1.5, min_beam_w: int = 8, sp: float = 0.0) -> np.ndarray:
     """Erase rows a..b between columns xa..xb, except in columns where ink continues beyond the strip.
 
     A column that is only a line is exactly strip-high, so it is erased. If more than ``tol`` extra ink
@@ -328,7 +329,10 @@ def _erase_strip(res: np.ndarray, orig: np.ndarray, a: int, b: int, xa: int, xb:
         cur_run = np.where(row, cur_run + 1, 0)
         max_run = np.maximum(max_run, cur_run)
     beam_col = np.zeros(n, dtype=bool)
-    thick_col = max_run > max(3, int(np.ceil(thickness + 1.5)))
+    beam_thresh = max(3, int(np.ceil(thickness + 1.5)))
+    if sp > 0:
+        beam_thresh = min(beam_thresh, max(3, int(round(0.32 * sp))))
+    thick_col = max_run > beam_thresh
     if thick_col.any():
         d = np.diff(np.concatenate(([0], thick_col.astype(np.int8), [0])))
         for s0, s1 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):

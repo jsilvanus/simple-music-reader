@@ -1384,3 +1384,83 @@ def test_cautionary_time_signature_after_final_barline_not_rest():
     r = analyze_staff(staff, [clef, bar, d_top, d_bot], [], 1, 0, [], None, "top")
     assert not any(it.kind == "rest" for it in r.items)
     assert not any(it.kind == "time_change" for it in r.items)
+
+
+def test_build_voice_applies_system_start_meter_change_after_mid_system_change():
+    from fractions import Fraction
+    from types import SimpleNamespace as NS
+    from music_reader.assemble import build_voice
+    from music_reader.cv.symbols import Item, StaffResult
+    from music_reader.ir import KeySignature
+
+    staff = NS(index=0)
+    # System 0 starts 3/4, switches mid-system to 2/4
+    r0 = StaffResult(staff, time_signature="3/4")
+    r0.items = [
+        Item("note", 10.0, (0, 0, 1, 1), 0.9, 1, pos=2, duration=Fraction(3, 4)),
+        Item("bar", 20.0, (0, 0, 1, 1), 1.0, 2, bar_kind="|"),
+        Item("time_change", 25.0, (0, 0, 1, 1), 0.9, 3, meter="2/4"),
+        Item("note", 30.0, (0, 0, 1, 1), 0.9, 4, pos=2, duration=Fraction(1, 2)),
+        Item("bar", 40.0, (0, 0, 1, 1), 1.0, 5, bar_kind="|"),
+    ]
+    # System 1 switches back to 3/4 in its staff header
+    r1 = StaffResult(staff, time_signature="3/4")
+    r1.items = [
+        Item("note", 10.0, (0, 0, 1, 1), 0.9, 6, pos=4, duration=Fraction(3, 4)),
+        Item("bar", 20.0, (0, 0, 1, 1), 1.0, 7, bar_kind="|"),
+    ]
+    diags = []
+    v = build_voice([(r0, 1, 0), (r1, 1, 1)], KeySignature(0, "major"), diags)
+    assert [str(m.meter) if m.meter else None for m in v.measures] == [None, "2/4", "3/4"]
+
+
+def test_is_tick_barline_accepts_thin_skewed_stroke():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _is_tick_barline
+
+    sp = 11.0
+    staff = NS(top=100.0, bottom=144.0, spacing=sp)
+    # 1px-wide tick barline straddling top line with a 1px horizontal drift across 22 rows (w=3, fill=0.36)
+    m = np.zeros((22, 3), dtype=bool)
+    m[0:10, 0] = True
+    m[9:15, 1] = True
+    m[14:22, 2] = True
+    c = Comp(1, 100, 90, 103, 112, int(m.sum()), m)
+    assert _is_tick_barline(c, staff)
+
+
+def test_broken_ring_header_hollow_half_note_not_swallowed_as_time_sig():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    # Two-piece broken-ring hollow F4 half note right after clef: left arc + right stem sharing one hole
+    arc = Comp(1, 46, 51, 51, 58, 20, np.ones((7, 5), bool))
+    stem_m = np.zeros((40, 6), dtype=bool)
+    stem_m[:, 3:5] = True
+    stem_m[31:39, 0:5] = True
+    stem = Comp(2, 53, 20, 59, 60, int(stem_m.sum()), stem_m)
+    hole = Head(51.5, 54.5, 46.0, 50.0, 56.0, 59.0, 0.6, True)
+    r = analyze_staff(staff, [clef, arc, stem], [], 1, 0, [hole], None, "top")
+    assert not r.time_sig_seen
+    assert any(it.kind == "note" and it.hollow for it in r.items)
+
+
+def test_classify_digit_bold_engraving_2_with_tiny_speck_beats_8():
+    import cv2
+    from music_reader.cv import digits as cvdigits
+
+    # Bold engraving '2' with a pinched upper loop + tiny 2px noise speck in top rim + solid flat base
+    m = cvdigits._engraving_digit("2") > 127
+    ys, xs = np.nonzero(m)
+    crop = m[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    small = cv2.resize(crop.astype(np.uint8) * 255, (15, 21), interpolation=cv2.INTER_AREA) > 127
+    small[1, 3] = False  # tiny 1-2px anti-aliasing notch inside top arch
+    ranked = cvdigits.classify_digit(small)
+    assert ranked[0][0] == "2"

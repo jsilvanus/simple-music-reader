@@ -663,7 +663,15 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             idx += used
         else:
             cluster = _time_cluster(tail, idx, header_end, staff)
-            if cluster and not (
+            cluster_is_hollow_note = (
+                bool(cluster)
+                and max(c.x1 for c in cluster) - min(c.x0 for c in cluster) <= 1.8 * sp
+                and any(
+                    c.h >= 2.8 * sp and c.w <= 0.85 * sp and _is_header_note(c)
+                    for c in cluster
+                )
+            )
+            if cluster and not cluster_is_hollow_note and not (
                 len(cluster) == 1
                 and (
                     classify_accidental(cluster[0], sp) is not None
@@ -763,8 +771,8 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                             b.cy = hole.cy
             continue
         owners = [c for c in content
-                  if not (c.w > 6.0 * sp and c.area / (c.w * c.h) < 0.15)
-                  and c.x0 - 0.5 * sp <= hole.cx <= c.x1 + 0.5 * sp and c.y0 - 0.5 * sp <= hole.cy <= c.y1 + 0.5 * sp]
+                  if c.x0 - 0.5 * sp <= hole.cx <= c.x1 + 0.5 * sp and c.y0 - 0.5 * sp <= hole.cy <= c.y1 + 0.5 * sp
+                  and (not (c.w > 6.0 * sp and c.area / (c.w * c.h) < 0.15) or _find_stem(c, hole, sp)[0] is not None)]
         stemmed_owners = [c for c in owners if _find_stem(c, hole, sp)[0] is not None]
         owner = max(stemmed_owners or owners, key=lambda c: c.area, default=None)
         if owner is not None:
@@ -1793,7 +1801,13 @@ def _time_cluster(tail: list[Comp], idx: int, header_end: float, staff: Staff) -
         if c.cy < lo or c.cy > hi:
             k += 1
             continue
-        if fits(c) and c.x0 - max(x.x1 for x in cluster) <= 0.5 * sp:
+        prev_c = cluster[-1]
+        after_plus = (
+            prev_c.w <= 0.9 * sp and prev_c.h <= 1.6 * sp
+            and abs(prev_c.cy - staff.lines[2]) <= 0.5 * sp
+        )
+        max_gap = 0.85 * sp if after_plus else 0.5 * sp
+        if fits(c) and c.x0 - max(x.x1 for x in cluster) <= max_gap:
             cluster.append(c)
             k += 1
         else:
@@ -1905,7 +1919,15 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
 
     raw_ok = raw_reading is not None and raw_reading.score >= TIME_MIN_SCORE and raw_reading.margin >= TIME_MIN_MARGIN
     br_ok = br_reading is not None and br_reading.score >= TIME_MIN_SCORE and br_reading.margin >= TIME_MIN_MARGIN
-    if raw_ok and (not br_ok or raw_reading.score >= br_reading.score):
+    # Prefer unbridged raw_reading when bridging artificially closed an open digit (3/2/5/6) into an 8.
+    br_closed_to_8 = (
+        raw_ok and br_ok and raw_reading.score >= br_reading.score - 0.025
+        and (
+            (br_reading.numerator == 8 and raw_reading.numerator in (2, 3, 5, 6))
+            or (br_reading.denominator == 8 and raw_reading.denominator == 2)
+        )
+    )
+    if raw_ok and (not br_ok or raw_reading.score >= br_reading.score or br_closed_to_8):
         reading = raw_reading
     elif br_ok:
         reading = br_reading
@@ -1915,29 +1937,42 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
     # Dual/alternating printed time signature side-by-side (e.g. 2/2 3/2, 2/4 3/4, 3/4 2/2 in hymnals)
     cw = raw_canvas.shape[1]
     if cw >= 2.0 * sp and not any(c.h >= 2.5 * sp and classify_accidental(c, sp) is not None for c in cluster):
-        # Use tight band + reach=1 on dual bold digits so bridging does not close a fake hole inside '2' or '5'
+        def _try_dual(mat: np.ndarray, b_list: list[tuple[int, int]], use_mid0: bool):
+            col_ink = mat.sum(axis=0)
+            lo_c, hi_c = int(0.30 * cw), int(0.70 * cw)
+            zero_cols = [col for col in range(lo_c, hi_c + 1) if col_ink[col] == 0]
+            if not zero_cols:
+                return None
+            cut = zero_cols[len(zero_cols) // 2]
+            if not (cut >= 0.8 * sp and cw - cut - 1 >= 0.8 * sp):
+                return None
+            m_cut = mid0 if (use_mid0 and 1 <= mid0 < mat.shape[0] - 1) else (mid if gaps else min(max(1, mid0), mat.shape[0] - 2))
+            up_d = tuple((b0, min(b1, m_cut - 1)) for b0, b1 in b_list if b0 < m_cut)
+            down_d = tuple((max(b0, m_cut) - m_cut, b1 - m_cut) for b0, b1 in b_list if b1 >= m_cut)
+            r1 = cvdigits.read_time_signature(mat[:m_cut, :cut], mat[m_cut:, :cut], up_d, down_d)
+            r2 = cvdigits.read_time_signature(mat[:m_cut, cut + 1 :], mat[m_cut:, cut + 1 :], up_d, down_d)
+            if (r1 is not None and r2 is not None and r1.text != r2.text
+                    and r1.denominator in (2, 4, 8) and r2.denominator in (2, 4, 8)
+                    and r1.score >= TIME_MIN_SCORE and r1.margin >= TIME_MIN_MARGIN
+                    and r2.score >= TIME_MIN_SCORE and r2.margin >= TIME_MIN_MARGIN):
+                return r1, r2, (r1.score + r2.score) / 2
+            return None
+
+        dual_raw = _try_dual(raw_canvas, bands, use_mid0=True)
         half = max(1, int(round(staff.thickness / 2.0)))
         bands_d = [(int(round(y)) - y0 - half, int(round(y)) - y0 + half) for y in staff.lines]
         canvas_d = raw_canvas.copy()
         _bridge_bands(canvas_d, bands_d, reach=1)
-        col_ink = canvas_d.sum(axis=0)
-        lo_c, hi_c = int(0.30 * cw), int(0.70 * cw)
-        zero_cols = [col for col in range(lo_c, hi_c + 1) if col_ink[col] == 0]
-        if zero_cols:
-            cut = zero_cols[len(zero_cols) // 2]
-            if cut >= 0.8 * sp and cw - cut - 1 >= 0.8 * sp:
-                mid_dual = mid if gaps else min(max(1, int(round(staff.lines[2])) - y0), canvas_d.shape[0] - 2)
-                up_d = tuple((b0, min(b1, mid_dual - 1)) for b0, b1 in bands_d if b0 < mid_dual)
-                down_d = tuple((max(b0, mid_dual) - mid_dual, b1 - mid_dual) for b0, b1 in bands_d if b1 >= mid_dual)
-                r1 = cvdigits.read_time_signature(canvas_d[:mid_dual, :cut], canvas_d[mid_dual:, :cut], up_d, down_d)
-                r2 = cvdigits.read_time_signature(canvas_d[:mid_dual, cut + 1 :], canvas_d[mid_dual:, cut + 1 :], up_d, down_d)
-                if (r1 is not None and r2 is not None and r1.text != r2.text
-                        and r1.denominator in (2, 4, 8) and r2.denominator in (2, 4, 8)
-                        and r1.score >= TIME_MIN_SCORE and r1.margin >= TIME_MIN_MARGIN
-                        and r2.score >= TIME_MIN_SCORE and r2.margin >= TIME_MIN_MARGIN):
-                    dual_score = (r1.score + r2.score) / 2
-                    if not single_ok or dual_score > reading.score + 0.08:
-                        return f"{r1.text}+{r2.text}", round(min(1.0, dual_score), 2), f"time signature {r1.text} {r2.text}", (x0, y0, x1, y1), x1, len(cluster)
+        dual_br = _try_dual(canvas_d, bands_d, use_mid0=False)
+        best_dual = None
+        if dual_raw is not None and (dual_br is None or dual_raw[2] >= dual_br[2] - 0.015):
+            best_dual = dual_raw
+        elif dual_br is not None:
+            best_dual = dual_br
+        if best_dual is not None:
+            r1, r2, dual_score = best_dual
+            if not single_ok or dual_score > reading.score + 0.08:
+                return f"{r1.text}+{r2.text}", round(min(1.0, dual_score), 2), f"time signature {r1.text} {r2.text}", (x0, y0, x1, y1), x1, len(cluster)
     if single_ok:
         return reading.text, round(min(1.0, reading.score), 2), f"time signature {reading.text}", (x0, y0, x1, y1), x1, len(cluster)
     return None
@@ -2064,9 +2099,11 @@ def _is_tick_barline(c: Comp, staff: Staff) -> bool:
         return False
     if not (staff.top - 1.3 * sp <= c.y0 <= staff.top - 0.3 * sp and staff.top + 0.4 * sp <= c.y1 <= staff.top + 1.5 * sp):
         return False
-    if max(longest_run(c.mask[:, x]) for x in range(c.w)) < 0.9 * c.h:
-        return False
-    return c.area / (c.w * c.h) >= 0.50
+    fill = c.area / (c.w * c.h)
+    if max(longest_run(c.mask[:, x]) for x in range(c.w)) >= 0.9 * c.h and fill >= 0.50:
+        return True
+    # A razor-thin tick barline with a 1px horizontal drift from deskew spans 2-3 columns with ~0.35 fill.
+    return bool(float(c.mask.any(axis=1).mean()) >= 0.90 and fill >= 0.30 and int(c.mask.sum(axis=1).max()) <= max(2, int(round(0.25 * sp))))
 
 
 def _staff_pos(staff: Staff, h: Head, ledgers, res: StaffResult):
