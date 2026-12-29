@@ -90,12 +90,74 @@ def _template(digit: str, font: int, ratio_bucket: int) -> np.ndarray:
     return _template_variant(digit, font, ratio_bucket, 100)
 
 
+def _engraving_digit(digit: str) -> np.ndarray:
+    """Render a deterministic bold music-engraving (serif/teardrop) digit template using OpenCV primitives."""
+    img = np.zeros((160, 140), np.uint8)
+    if digit == "0":
+        cv2.ellipse(img, (70, 80), (42, 56), 0, 0, 360, 255, -1)
+        cv2.ellipse(img, (70, 80), (18, 38), 0, 0, 360, 0, -1)
+    elif digit == "1":
+        cv2.rectangle(img, (58, 28), (82, 132), 255, -1)
+        cv2.rectangle(img, (40, 122), (100, 136), 255, -1)
+        cv2.line(img, (62, 34), (44, 48), 255, 12)
+    elif digit == "2":
+        # Top arch + left teardrop ball + descending stroke + thick flat base
+        cv2.ellipse(img, (70, 54), (38, 28), 0, 180, 360, 255, 16)
+        cv2.circle(img, (44, 52), 16, 255, -1)
+        cv2.ellipse(img, (76, 58), (32, 26), 0, -60, 45, 255, 18)
+        pts = np.array([[98, 68], [84, 66], [32, 122], [48, 126]], dtype=np.int32)
+        cv2.fillPoly(img, [pts], 255)
+        cv2.rectangle(img, (28, 114), (112, 136), 255, -1)
+        cv2.rectangle(img, (100, 102), (114, 136), 255, -1)
+    elif digit == "3":
+        # Upper arch + upper-left ball + waist + lower arch + lower-left ball
+        cv2.ellipse(img, (68, 52), (34, 24), 0, 180, 415, 255, 18)
+        cv2.circle(img, (44, 50), 13, 255, -1)
+        cv2.ellipse(img, (70, 104), (38, 30), 0, -90, 180, 255, 20)
+        cv2.circle(img, (42, 104), 15, 255, -1)
+        cv2.rectangle(img, (54, 70), (88, 84), 255, -1)
+    elif digit == "4":
+        cv2.rectangle(img, (72, 24), (94, 134), 255, -1)
+        cv2.rectangle(img, (26, 94), (114, 110), 255, -1)
+        cv2.line(img, (76, 30), (34, 98), 255, 14)
+        cv2.rectangle(img, (56, 124), (110, 136), 255, -1)
+    elif digit == "5":
+        # Wide flat top bar + left vertical + thick lower right bowl + lower-left ball
+        cv2.rectangle(img, (34, 24), (104, 42), 255, -1)
+        cv2.rectangle(img, (34, 24), (50, 82), 255, -1)
+        cv2.ellipse(img, (70, 102), (38, 32), 0, -110, 180, 255, 20)
+        cv2.circle(img, (44, 106), 14, 255, -1)
+    elif digit == "6":
+        # Thick left curved spine + upper-right ball + full lower bowl
+        cv2.ellipse(img, (74, 80), (42, 54), 0, 95, 275, 255, 22)
+        cv2.circle(img, (94, 46), 14, 255, -1)
+        cv2.ellipse(img, (72, 104), (36, 30), 0, 0, 360, 255, -1)
+        cv2.ellipse(img, (72, 104), (15, 14), 0, 0, 360, 0, -1)
+    elif digit == "7":
+        cv2.rectangle(img, (28, 24), (112, 44), 255, -1)
+        pts = np.array([[110, 36], [90, 36], [52, 134], [74, 134]], dtype=np.int32)
+        cv2.fillPoly(img, [pts], 255)
+    elif digit == "8":
+        cv2.ellipse(img, (70, 52), (32, 26), 0, 0, 360, 255, -1)
+        cv2.ellipse(img, (70, 52), (14, 12), 0, 0, 360, 0, -1)
+        cv2.ellipse(img, (70, 106), (38, 30), 0, 0, 360, 255, -1)
+        cv2.ellipse(img, (70, 106), (17, 14), 0, 0, 360, 0, -1)
+    elif digit == "9":
+        cv2.ellipse(img, (66, 80), (42, 54), 0, -85, 95, 255, 22)
+        cv2.circle(img, (46, 114), 14, 255, -1)
+        cv2.ellipse(img, (68, 56), (36, 30), 0, 0, 360, 255, -1)
+        cv2.ellipse(img, (68, 56), (15, 14), 0, 0, 360, 0, -1)
+    return img
+
+
 @lru_cache(maxsize=16384)
 def _template_variant(digit: str, font: int, ratio_bucket: int, squeeze: int) -> np.ndarray:
     ratio = ratio_bucket / 100.0
     size = 120
     img = np.zeros((size * 2, size * 2), np.uint8)
-    if font < 0:
+    if font == -2:
+        img = _engraving_digit(digit)
+    elif font < 0:
         f = ImageFont.load_default(size)
         pil = Image.new("L", img.shape[::-1], 0)
         ImageDraw.Draw(pil).text((size // 2, size // 4), digit, fill=255, font=f, stroke_width=0)
@@ -132,14 +194,77 @@ def classify_digit(mask: np.ndarray, bands: tuple[tuple[int, int], ...] = ()) ->
     ratio_bucket = int(round(stroke_ratio(mask) * 100 / 3) * 3)
     feat, weight = _normalise(mask, bands)
     holes = hole_count(mask, min_area=max(2.0, 0.004 * mask.shape[0] * mask.shape[0]))
+    h, w = mask.shape
+    # Identify rows not affected by removed staff-line bands so empty regions reflect true glyph shape.
+    reliable = np.ones(h, dtype=bool)
+    for b0, b1 in bands:
+        reliable[max(0, b0) : min(h, b1 + 1)] = False
+
+    def _band_density(r_lo: float, r_hi: float, c_lo: float, c_hi: float, use_rel: bool = True) -> float | None:
+        ra, rb = int(round(r_lo * h)), max(int(round(r_lo * h)) + 1, int(round(r_hi * h)))
+        ca, cb = int(round(c_lo * w)), max(int(round(c_lo * w)) + 1, int(round(c_hi * w)))
+        sub = mask[ra:rb, ca:cb]
+        if use_rel:
+            rm = reliable[ra:rb]
+            if not rm.any():
+                return None
+            sub = sub[rm]
+        return float(sub.mean()) if sub.size else None
+
+    # Geometric open-side and flat-bar cues (especially for bold music-engraving digits where
+    # staff-line removal can cut open the inner loop of 6 or close a pinch in 5).
+    # Upper-middle band (between 6's upper-right bulb and lower bowl): rows 37%..55%
+    umid_l = _band_density(0.37, 0.55, 0.00, 0.36, use_rel=True)
+    umid_r = _band_density(0.37, 0.55, 0.64, 1.00, use_rel=True)
+    mid_l = _band_density(0.36, 0.62, 0.00, 0.36, use_rel=True)
+    mid_r = _band_density(0.36, 0.62, 0.64, 1.00, use_rel=True)
+    up_l_corner = _band_density(0.00, 0.22, 0.00, 0.28, use_rel=False)
+    up_r = _band_density(0.18, 0.42, 0.64, 1.00, use_rel=True)
+    low_r = _band_density(0.45, 0.70, 0.64, 1.00, use_rel=True)
+    bot_span = float(mask[max(0, int(0.75 * h)) :, :].any(axis=0).mean()) if h >= 6 else 0.0
+    top_span = float(mask[: max(1, int(0.22 * h)), :].any(axis=0).mean()) if h >= 6 else 0.0
+
+    # Purely open on the upper-right middle while solid on the left middle -> 6 or 5 (never 8, 0, 3, 9)
+    open_mid_right = (umid_l is not None and umid_r is not None and umid_l >= 0.42 and umid_r <= 0.10)
+    # Open on the left middle while solid on the right middle -> 3, 2, 7, 9 (never 8, 0, 6)
+    open_mid_left = (mid_l is not None and mid_r is not None and mid_r >= 0.42 and mid_l <= 0.15)
+    # Flat horizontal top bar anchored at top-left + open upper-right -> strongly 5 (not 6)
+    flat_top_5 = (
+        up_l_corner is not None and up_r is not None
+        and up_l_corner >= 0.45 and top_span >= 0.65 and up_r <= 0.12
+    )
+    # Rounded top-left (empty/curved corner) + open upper-middle right -> strongly 6 (not 5 or 8)
+    round_top_6 = (
+        open_mid_right and up_l_corner is not None and up_l_corner <= 0.36
+    )
+    # Wide flat bottom bar + open lower-middle right + solid top-right -> strongly 2 (not 8 or 0)
+    flat_bot_2 = (
+        bot_span >= 0.75 and low_r is not None and low_r <= 0.12
+        and up_r is not None and up_r >= 0.30
+    )
+
     ranked = []
     for d in "0123456789":
         best = max(_correlation(feat, _template_variant(d, f, ratio_bucket, q), weight)
-                   for f in (-1, *range(len(_HERSHEY))) for q in SQUEEZES)
+                   for f in (-2, -1, *range(len(_HERSHEY))) for q in SQUEEZES)
         if holes > max(_HOLES[d]):
-            best -= 0.3  # a ring that is there cannot be a mistake...
+            # A bold engraving 5's curled lower-left ball or 2's serif base can pinch off a tiny pocket
+            if (d == "5" and holes == 1 and flat_top_5) or (d == "2" and holes == 1 and flat_bot_2):
+                best -= 0.04
+            else:
+                best -= 0.3  # a ring that is there cannot be a mistake...
         elif holes < min(_HOLES[d]):
             best -= 0.3 if not bands else 0.04 * (min(_HOLES[d]) - holes)  # ...but a removed staff line may have cut one open
+        if open_mid_right and d in ("0", "3", "8", "9"):
+            best -= 0.14
+        if open_mid_left and d in ("0", "6", "8"):
+            best -= 0.10
+        if flat_top_5 and d == "6":
+            best -= 0.10
+        if round_top_6 and d in ("5", "8", "0"):
+            best -= 0.10
+        if flat_bot_2 and d in ("0", "8", "6", "9"):
+            best -= 0.18 if holes == 0 else 0.12
         ranked.append((d, best))
     ranked.sort(key=lambda t: -t[1])
     return ranked

@@ -60,7 +60,8 @@ def detect_chant_clef(c: Comp, staff: Staff, sp: float) -> Optional[str]:
     # Do clef: left vertical spine + top-right and bottom-right arms, hollow middle-right
     left_w = max(1, int(0.42 * c.w))
     spine_run = max(longest_run(c.mask[:, x]) for x in range(left_w))
-    if spine_run >= 0.65 * c.h and c.w <= 1.6 * sp:
+    left_cov = float(c.mask[:, :left_w].any(axis=1).mean())
+    if (spine_run >= 0.65 * c.h or (spine_run >= 0.50 * c.h and left_cov >= 0.80)) and c.w <= 1.6 * sp:
         h3 = max(1, int(0.35 * c.h))
         h6 = min(c.h - 1, int(0.65 * c.h))
         rx = max(1, int(0.38 * c.w))
@@ -70,6 +71,40 @@ def detect_chant_clef(c: Comp, staff: Staff, sp: float) -> Optional[str]:
         if top_r >= 0.22 and bot_r >= 0.22 and mid_r <= 0.45 * min(top_r, bot_r):
             return f"c{_snap_line_number(staff, c.cy)}"
 
+    return None
+
+
+def _try_split_do_clef(comps: list[Comp], idx: int, staff: Staff, sp: float) -> Optional[tuple[str, list[int]]]:
+    """Detect a Do (C) clef split vertically into two stacked halves where a staff line erased its spine."""
+    c0 = comps[idx]
+    if not (0.35 * sp <= c0.w <= 1.4 * sp and 0.4 * sp <= c0.h <= 1.2 * sp):
+        return None
+    if c0.y0 > staff.bottom + 0.8 * sp or c0.y1 < staff.top - 0.8 * sp:
+        return None
+    for j in range(idx + 1, min(len(comps), idx + 8)):
+        c1 = comps[j]
+        if c1.x0 - c0.x0 > 0.45 * sp:
+            break
+        if abs(c1.cx - c0.cx) > 0.4 * sp:
+            continue
+        if not (0.35 * sp <= c1.w <= 1.4 * sp and 0.4 * sp <= c1.h <= 1.2 * sp):
+            continue
+        top_c, bot_c = (c0, c1) if c0.y0 <= c1.y0 else (c1, c0)
+        gap = bot_c.y0 - top_c.y1
+        if not (-0.1 * sp <= gap <= 0.45 * sp):
+            continue
+        merged = _merge_comps(top_c, bot_c)
+        if not (1.1 * sp <= merged.h <= 2.6 * sp and 0.4 * sp <= merged.w <= 1.4 * sp):
+            continue
+        left_w = max(1, int(0.45 * merged.w))
+        left_cov = float(merged.mask[:, :left_w].any(axis=1).mean())
+        h3, h6 = max(1, int(0.35 * merged.h)), min(merged.h - 1, int(0.65 * merged.h))
+        rx = max(1, int(0.38 * merged.w))
+        top_r = float(merged.mask[:h3, rx:].mean())
+        mid_r = float(merged.mask[h3:h6, rx:].mean()) if h6 > h3 else 0.0
+        bot_r = float(merged.mask[h6:, rx:].mean())
+        if left_cov >= 0.65 and top_r >= 0.30 and bot_r >= 0.30 and mid_r <= 0.35 * min(top_r, bot_r):
+            return f"c{_snap_line_number(staff, merged.cy)}", [idx, j]
     return None
 
 
@@ -369,6 +404,17 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             res.clef_confirmed = True
             header_used.add(idx)
             _mark(res, "clef", c.bbox, clef)
+            break
+        split_do = _try_split_do_clef(comps, idx, staff, sp)
+        if split_do is not None:
+            res.clef, used_idxs = split_do
+            res.clef_confirmed = True
+            header_used.update(used_idxs)
+            bx0 = min(comps[k].x0 for k in used_idxs)
+            by0 = min(comps[k].y0 for k in used_idxs)
+            bx1 = max(comps[k].x1 for k in used_idxs)
+            by1 = max(comps[k].y1 for k in used_idxs)
+            _mark(res, "clef", (bx0, by0, bx1, by1), res.clef)
             break
 
     # 2. Pre-scan divisiones to locate any final/major divisio before a trailing custos

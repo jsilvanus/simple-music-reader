@@ -514,3 +514,48 @@ def test_try_split_fa_clef_rejects_wide_punctum_plus_neume():
     m1[16:24, :] = True
     c1 = cvsym.Comp(2, 314, 78, 329, 102, int(m1.sum()), m1)
     assert cvchant._try_split_fa_clef([c0, c1], 0, staff, sp) is None
+
+
+def test_detect_staves_auto_finds_segmented_4line_chant_staff():
+    img = _blank_page(w=1200, h=320)
+    # Top 5-line modern staff (sp=10)
+    _draw_staff(img, x0=100, x1=1100, y0=40, sp=10, n_lines=5, thickness=1)
+    # Bottom segmented 4-line chant staff (sp=16) with 2px whiteout gaps every 110px
+    _draw_staff(img, x0=250, x1=950, y0=200, sp=16, n_lines=4, thickness=1)
+    for gx in range(340, 900, 110):
+        img[190:260, gx : gx + 2] = 255
+    bw = cvstaff.binarize(img)
+    staves, _ = cvstaff.detect_staves(bw, line_count=None)
+    assert [s.n_lines for s in staves] == [5, 4]
+
+
+def test_chant_grazed_and_split_do_clef():
+    sp = 16
+    # 1. C-clef whose left spine is slightly grazed by a staff line (spine_run ~ 0.56*h, left_cov >= 0.85)
+    img1 = _blank_page(w=400, h=200)
+    lines1 = _draw_staff(img1, x0=40, x1=360, n_lines=4, sp=sp)
+    _draw_c_clef(img1, 40, lines1[1], sp=sp)
+    staves1, res1, ledgers1 = _prep_staff(img1)
+    comps1 = cvsym.extract_components(res1, staves1[0].spacing)
+    # Nick 2px on the far-left spine at mid-height
+    for c in comps1:
+        if c.x0 <= staves1[0].x0 + sp and c.h >= 1.2 * sp:
+            c.mask[c.h // 2 - 1 : c.h // 2 + 1, 0] = False
+    sr1 = cvchant.analyze_chant_staff(staves1[0], comps1, ledgers1, 1, 0)
+    assert sr1.clef == "c3"
+    assert sr1.clef_confirmed is True
+
+    # 2. C-clef split cleanly into upper and lower halves by staff-line removal
+    img2 = _blank_page(w=400, h=200)
+    lines2 = _draw_staff(img2, x0=40, x1=360, n_lines=4, sp=sp)
+    _draw_c_clef(img2, 42, lines2[0], sp=sp)
+    # Force a 2px horizontal cut across the clef on the top line
+    y_top = int(round(lines2[0]))
+    img2[y_top - 1 : y_top + 1, 40:60] = 255
+    bw2 = cvstaff.binarize(img2)
+    staves2, mask2 = cvstaff.detect_staves(bw2, line_count=4)
+    res2 = cvstaff.remove_staff_lines(bw2, staves2, mask2)
+    comps2 = cvsym.extract_components(res2, staves2[0].spacing)
+    sr2 = cvchant.analyze_chant_staff(staves2[0], comps2, [], 1, 0)
+    assert sr2.clef == "c4"
+    assert sr2.clef_confirmed is True

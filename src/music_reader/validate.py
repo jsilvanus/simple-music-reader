@@ -51,7 +51,7 @@ def validate(score: Score) -> list[Diagnostic]:
                 d = m.duration
                 if not m.events:
                     out.append(Diagnostic("EMPTY_MEASURE", "warning", "measure has no events", m.source, m.index))
-                elif d in allowed:
+                elif d in allowed or (len(m.events) == 1 and m.events[0].kind == "rest" and m.events[0].duration == Fraction(1)):
                     pass
                 elif d > max_md:
                     out.append(Diagnostic("MEASURE_OVERFULL", "error", f"measure holds {d} but meter {active_meter} allows {max_md}", m.source, m.index))

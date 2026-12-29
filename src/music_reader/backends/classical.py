@@ -288,15 +288,28 @@ class ClassicalBackend:
         )
 
         all_staves = [s for _, _, _, st, _ in regions for s in st]
-        if all_staves and analysis.kind != "image" and not options.dpi:
+        if all_staves and not options.dpi:
             sp = float(np.median([s.spacing for s in all_staves]))
-            if sp < 0.7 * TARGET_SPACING or sp > 1.6 * TARGET_SPACING:
+            if analysis.kind != "image" and (sp < 0.7 * TARGET_SPACING or sp > 1.6 * TARGET_SPACING):
                 dpi = float(min(600.0, max(72.0, dpi * TARGET_SPACING / sp)))
                 raw_gray, dpi = doc.render(pno - 1, dpi)
                 gray, skew, regions, used_camera = self._prepare_spread_or_page(
                     raw_gray, analysis.kind, used_camera, line_count=line_count
                 )
                 all_staves = [s for _, _, _, st, _ in regions for s in st]
+            elif analysis.kind == "image" and 3.0 <= sp < 8.5:
+                # Upscale low-resolution web/scanned images (e.g. sp ~ 4.5-8 px) to TARGET_SPACING
+                # so staff-line removal and morphological kernels operate cleanly without collapsing.
+                scale = float(min(4.0, TARGET_SPACING / sp))
+                up_gray = cv2.resize(raw_gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                up_gray_p, up_skew, up_regions, up_cam = self._prepare_spread_or_page(
+                    up_gray, analysis.kind, used_camera, line_count=line_count
+                )
+                up_staves = [s for _, _, _, st, _ in up_regions for s in st]
+                if len(up_staves) >= len(all_staves):
+                    gray, skew, regions, used_camera = up_gray_p, up_skew, up_regions, up_cam
+                    all_staves = up_staves
+                    dpi = float(dpi * scale)
 
         info = PageInfo(pno, analysis.kind, gray.shape[1], gray.shape[0], dpi, music_fonts=analysis.music_fonts,
                         skew_degrees=skew)

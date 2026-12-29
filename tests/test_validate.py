@@ -125,3 +125,10 @@ def test_infer_dual_meters_reconciles_alternating_bars():
     pair = _infer_dual_meters(bars)
     assert pair is not None
     assert {pair[0].measure_duration, pair[1].measure_duration} == {F(1, 1), F(3, 2)}
+
+
+def test_validate_accepts_whole_measure_rest_in_any_meter():
+    whole_rest = Event("rest", F(1, 1))
+    for meter in ("2/4", "3/4", "6/8", "6/4"):
+        s = mk([[whole_rest]], meter=meter)
+        assert validate(s) == []

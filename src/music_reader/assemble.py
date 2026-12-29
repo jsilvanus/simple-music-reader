@@ -46,8 +46,8 @@ def infer_meter(measures: list[Measure]) -> Optional[Meter]:
     s, count = Counter(full).most_common(1)[0]
     if len(full) >= 2 and (count < 2 and count < 0.5 * len(full) or len(set(full)) == len(full)):
         return None  # no consensus (e.g. barless chant phrases of varying lengths)
-    # Standard inferred meters are between 2/4 and 6/4 / 12/8 (0.5 to 1.5); longer bars are barless chants
-    if not (Fraction(1, 2) <= s <= Fraction(3, 2)):
+    # Standard inferred meters are between 3/8 and 6/4 / 12/8 (3/8 to 3/2); longer bars are barless chants
+    if not (Fraction(3, 8) <= s <= Fraction(3, 2)):
         return None
     if s.denominator in (1, 2, 4):
         return Meter(int(s * 4), 4, inferred=True)

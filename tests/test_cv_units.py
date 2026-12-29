@@ -1072,3 +1072,181 @@ def test_count_flags_finds_outer_flag_hook_at_070_sp():
     c = Comp(1, 100, 100, 114, 145, int(m.sum()), m)
     h = Head(106.0, 106.0, 100.0, 100.0, 112.0, 112.0, 1.0, False)
     assert _count_flags(c, h, "down", (100, 144), sp) == 1
+
+
+def test_mid_clef_rejects_quarter_rest_after_barline():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Item, StaffResult, _detect_mid_clefs
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=10.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+    )
+    res = StaffResult(staff)
+    bar = Item("bar", 90.0, (89, 20, 91, 60), 1.0, 1, bar_kind="|")
+    # Narrow top-heavy quarter rest (10x32 px) immediately after a barline
+    m = np.zeros((32, 10), dtype=bool)
+    m[0:14, 2:8] = True
+    m[14:24, 4:7] = True
+    m[24:32, 5:8] = True
+    qrest = Comp(2, 102, 24, 112, 56, int(m.sum()), m)
+    items, used = _detect_mid_clefs([qrest], [bar], set(), {2: []}, staff, res)
+    assert items == []
+    assert 2 not in used
+
+
+def test_chord_symbol_accidental_above_staff_is_not_orphan():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[40.0, 50.0, 60.0, 70.0, 80.0], spacing=sp,
+        top=40.0, bottom=80.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (80.0 - y) / 5.0, y_of=lambda p: 80.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 28, 34, 92, 600, np.ones((64, 24), bool))
+    # Chord symbol "Eb" sitting above the staff (y=8..32): capital 'E' + flat 'b'
+    letter_e = Comp(1, 100, 12, 112, 30, 120, np.ones((18, 12), bool))
+    flat_m = np.zeros((24, 9), dtype=bool)
+    flat_m[:, 0:2] = True
+    flat_m[14:24, 2:9] = True
+    chord_flat = Comp(2, 114, 8, 123, 32, int(flat_m.sum()), flat_m)
+    r = analyze_staff(staff, [clef, letter_e, chord_flat], [], 1, 0, [], None, "top")
+    assert not any(d.code == "ORPHAN_ACCIDENTAL" for d in r.diagnostics)
+
+
+def test_extract_tie_merged_barlines_splits_barline_and_keeps_tie():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, _extract_tie_merged_barlines
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+    )
+    # 36x44 component: vertical barline at col 18..20 crossed by a thin tie arc at rows 39..42
+    m = np.zeros((44, 36), dtype=bool)
+    m[0:41, 18:20] = True
+    m[40:43, 0:36] = True
+    c = Comp(5, 150, 20, 186, 64, int(m.sum()), m)
+    bars, skip, frags = _extract_tie_merged_barlines([c], {5: []}, [], set(), staff)
+    assert len(bars) == 1
+    assert bars[0].x0 == 168 and bars[0].x1 == 170
+    assert 5 in skip
+    assert len(frags) >= 2
+
+
+def test_severed_beam_reattaches_neighbour_eighth_note():
+    import cv2
+    from fractions import Fraction
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    # Left beamed eighth note whose beam extends across to x=147 (2px short of right note's stem at x=149)
+    m1 = np.zeros((40, 48), dtype=bool)
+    img1 = np.zeros((40, 48), dtype=np.uint8)
+    cv2.ellipse(img1, (5, 34), (5, 4), -20, 0, 360, 255, -1)
+    img1[0:34, 9:11] = 255
+    img1[0:4, 9:48] = 255  # beam reaching across to x=147
+    m1 = img1 > 0
+    c1 = Comp(1, 100, 20, 148, 60, int(m1.sum()), m1)
+    # Right eighth note severed by 2px from the beam end
+    img2 = np.zeros((40, 12), dtype=np.uint8)
+    cv2.ellipse(img2, (5, 34), (5, 4), -20, 0, 360, 255, -1)
+    img2[0:34, 9:11] = 255
+    m2 = img2 > 0
+    c2 = Comp(2, 140, 20, 152, 60, int(m2.sum()), m2)
+    r = analyze_staff(staff, [clef, c1, c2], [], 1, 0, [], None, "top")
+    notes = [it for it in r.items if it.kind == "note"]
+    assert len(notes) == 2
+    assert [n.duration for n in notes] == [Fraction(1, 8), Fraction(1, 8)]
+
+
+def test_harmonic_second_merges_two_voice_column():
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, Head, analyze_staff
+    import music_reader.cv.symbols as cvsym
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    # Upper voice F4 (pos=1, cy=55) stem up at x=100..111; lower voice E4 (pos=0, cy=60) stem down at x=112..123
+    m_up = np.zeros((38, 11), dtype=bool)
+    m_up[:, 9:11] = True
+    m_up[28:38, 0:11] = True
+    c_up = Comp(1, 100, 22, 111, 60, int(m_up.sum()), m_up)
+    m_dn = np.zeros((38, 11), dtype=bool)
+    m_dn[:, 0:2] = True
+    m_dn[0:10, 0:11] = True
+    c_dn = Comp(2, 112, 55, 123, 93, int(m_dn.sum()), m_dn)
+    h_up = Head(105.0, 55.0, 100.0, 50.0, 111.0, 60.0, 1.0, False)
+    h_dn = Head(117.0, 60.0, 112.0, 55.0, 123.0, 65.0, 1.0, False)
+    orig = cvsym.find_heads
+    try:
+        cvsym.find_heads = lambda c, s: [h_up] if c.id == 1 else ([h_dn] if c.id == 2 else [])
+        r = analyze_staff(staff, [clef, c_up, c_dn], [], 1, 0, [], None, "top")
+        notes = [it for it in r.items if it.kind == "note"]
+        assert len(notes) == 1
+        assert notes[0].pos == 1
+        assert any(d.code == "CHORD_OR_POLYPHONY" for d in r.diagnostics)
+    finally:
+        cvsym.find_heads = orig
+
+
+def test_classify_digit_engraving_6_3_5_2_vs_8():
+    from music_reader.cv import digits as cvdigits
+
+    for expected in ("2", "3", "5", "6"):
+        tmpl = cvdigits._engraving_digit(expected) > 127
+        ys, xs = np.nonzero(tmpl)
+        crop = tmpl[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+        ranked = cvdigits.classify_digit(crop)
+        assert ranked[0][0] == expected
+
+
+def test_group_systems_detects_left_choral_bracket():
+    bw = np.zeros((220, 400), dtype=np.uint8)
+    for top in (40, 130):
+        for k in range(5):
+            bw[top + 10 * k, 60:360] = 255
+    # Choral system bracket 15px (1.5*sp) to the left of staff.x0=60, spanning top of staff 0 to bottom of staff 1
+    bw[40:171, 44:47] = 255
+    staves, _ = cvstaff.detect_staves(bw)
+    groups = cvstaff.group_systems(staves, bw)
+    assert len(groups) == 1 and len(groups[0]) == 2
+
+
+def test_mid_system_time_change_rejects_stemmed_note_after_barline():
+    import cv2
+    from types import SimpleNamespace as NS
+    from music_reader.cv.symbols import Comp, analyze_staff
+
+    sp = 10.0
+    staff = NS(
+        index=0, lines=[20.0, 30.0, 40.0, 50.0, 60.0], spacing=sp,
+        top=20.0, bottom=60.0, x0=0.0, x1=300.0, uid=0, thickness=1.5, height=40.0,
+        position=lambda y: (60.0 - y) / 5.0, y_of=lambda p: 60.0 - p * 5.0,
+    )
+    clef = Comp(0, 10, 8, 34, 72, 600, np.ones((64, 24), bool))
+    bar = Comp(1, 100, 20, 102, 60, 80, np.ones((40, 2), bool))
+    # Downward-stemmed note (high head + stem down) right after a barline: must NOT be read as e.g. 9/1 time change
+    note_img = np.zeros((40, 12), dtype=np.uint8)
+    cv2.ellipse(note_img, (6, 6), (5, 4), -20, 0, 360, 255, -1)
+    note_img[6:40, 1:3] = 255
+    note = Comp(2, 108, 20, 120, 60, int((note_img > 0).sum()), note_img > 0)
+    r = analyze_staff(staff, [clef, bar, note], [], 1, 0, [], None, "top")
+    assert not any(it.kind == "time_change" for it in r.items)
+    assert any(it.kind == "note" for it in r.items)

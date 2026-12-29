@@ -167,14 +167,35 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
                 i += 4
             else:
                 i += 1
+    if line_count is None:
+        # Segmented or narrow 4-line Gregorian chant staves (e.g. psalm tones with whiteout gaps)
+        # can fail the 0.12*w horizontal opening used for full-width 5-line staves. Run a short-kernel
+        # 4-line pass for any non-overlapping 4-line staves spanning at least 0.20*w.
+        klen4 = max(30, int(0.05 * w))
+        if klen4 < klen:
+            staves4, mask4 = detect_staves(bw, line_count=4)
+            added = False
+            for s4 in staves4:
+                if s4.x1 - s4.x0 < 0.20 * w or s4.thickness > 0.35 * s4.spacing:
+                    continue
+                if any(not (s4.bottom < s.top - s.spacing or s4.top > s.bottom + s.spacing) for s in staves):
+                    continue
+                staves.append(s4)
+                added = True
+            if added:
+                staves.sort(key=lambda s: s.top)
+                line_mask = cv2.bitwise_or(line_mask, mask4)
     if line_count is None and any(s.n_lines == 5 for s in staves) and any(s.n_lines == 4 for s in staves):
+        sp5 = float(np.median([s.spacing for s in staves if s.n_lines == 5]))
         for k, s in enumerate(staves):
-            if s.n_lines != 4:
+            if s.n_lines != 4 or abs(s.spacing - sp5) > 0.25 * sp5:
                 continue
             sp = s.spacing
             y_above = int(round(s.top - sp))
             y_below = int(round(s.bottom + sp))
             ref_strength = float(max(rows[max(0, min(h - 1, int(round(y))))] for y in s.lines))
+            if ref_strength <= 0:
+                continue
             if 0 <= y_above < h and rows[y_above] >= 0.45 * ref_strength:
                 staves[k] = Staff([float(y_above)] + list(s.lines), s.x0, s.x1, sp, s.thickness, n_lines=5)
             elif 0 <= y_below < h and rows[y_below] >= 0.45 * ref_strength:
@@ -206,7 +227,21 @@ def _joined(a: Staff, b: Staff, bw: np.ndarray) -> bool:
     if yb - ya < 2:
         return False
     gap = bw[ya:yb, xa:xb].any(axis=1)
-    return bool(gap.mean() >= 0.95)
+    if gap.mean() >= 0.95:
+        return True
+    # Choral/piano system bracket or brace standing to the left of staff.x0: must span
+    # continuously from a.top through b.bottom (not just short verse numbers in the margin).
+    bl_xa = max(0, int(x0 - 2.8 * sp))
+    bl_xb = max(bl_xa, int(x0 - 0.3 * sp))
+    if bl_xb > bl_xa:
+        full_ya, full_yb = max(0, int(a.top)), min(bw.shape[0], int(b.bottom) + 1)
+        if full_yb > full_ya + 4:
+            band = bw[full_ya:full_yb, bl_xa:bl_xb] > 0
+            win = max(2, int(round(0.9 * sp)))
+            for x in range(0, max(1, band.shape[1] - win + 1)):
+                if band[:, x : x + win].any(axis=1).mean() >= 0.95:
+                    return True
+    return False
 
 
 def remove_staff_lines(bw: np.ndarray, staves: list[Staff], line_mask: np.ndarray) -> np.ndarray:

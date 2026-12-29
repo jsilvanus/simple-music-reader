@@ -797,6 +797,9 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         return False
 
     bars.extend(_extract_volta_barlines(content, staff))
+    tie_bars, tie_bar_skip, tie_bar_frags = _extract_tie_merged_barlines(content, comp_heads, all_holes, split_acc_ids, staff)
+    bars.extend(tie_bars)
+    frags.extend(tie_bar_frags)
     # Upper-staff tick barlines (Mensurstriche) used in unbarred/mensural hymnals when a staff has
     # no (or at most one) interior single full-staff barline.
     interior_single_bars = [
@@ -818,21 +821,35 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     mid_time_boxes: list[tuple[int, int, int, int]] = []
     for bi in bar_items:
         bx1 = bi.bbox[2]
-        t_idx = next((k for k, c in enumerate(content) if c.x0 >= bx1 - 0.2 * sp), None)
+        t_idx = next(
+            (k for k, c in enumerate(content)
+             if c.x0 >= bx1 - 0.2 * sp and staff.top - 0.6 * sp <= c.cy <= staff.bottom + 0.6 * sp),
+            None,
+        )
         if t_idx is not None and content[t_idx].x0 - bx1 <= 1.8 * sp:
             mread = _read_time_block(content, t_idx, float(bx1), staff)
             if mread is not None:
                 text, conf, label, tbbox, _tx1, used_cnt = mread
-                if conf >= 0.65:
-                    for k in range(t_idx, min(len(content), t_idx + used_cnt)):
-                        mid_time_ids.add(content[k].id)
+                primary = text.split("+")[0]
+                in_tbbox = [
+                    c for c in content
+                    if tbbox[0] - 1 <= c.x0 and c.x1 <= tbbox[2] + 1
+                    and tbbox[1] - 1 <= c.y0 and c.y1 <= tbbox[3] + 1
+                ]
+                has_stemmed_note = len(in_tbbox) == 1 and any(
+                    not h.hollow and _find_stem(in_tbbox[0], h, sp)[0] is not None
+                    for h in comp_heads.get(in_tbbox[0].id, [])
+                )
+                if not has_stemmed_note and not primary.endswith("/1") and conf >= 0.65:
+                    for c in in_tbbox:
+                        mid_time_ids.add(c.id)
                     mid_time_boxes.append(tbbox)
-                    res.items.append(Item("time_change", float(tbbox[0]), tbbox, conf, content[t_idx].id, meter=text.split("+")[0]))
+                    res.items.append(Item("time_change", float(tbbox[0]), tbbox, conf, content[t_idx].id, meter=primary))
                     _mark(res, "time", tbbox, label, conf)
     fermatas, fermata_ids = _detect_fermatas(content, staff)
     volta_brackets, volta_ids = _detect_voltas(content, bar_items, staff)
     segnos, segno_ids = _detect_segno(content, staff)
-    skip_ids = repeat_dot_ids | fermata_ids | volta_ids | segno_ids | mid_time_ids | tick_bar_ids
+    skip_ids = repeat_dot_ids | fermata_ids | volta_ids | segno_ids | mid_time_ids | tick_bar_ids | tie_bar_skip
     mid_clefs, mid_clef_ids = _detect_mid_clefs(content, bar_items, skip_ids, comp_heads, staff, res)
     skip_ids |= mid_clef_ids
     mid_keys, mid_key_ids = _detect_mid_key_changes(content, bar_items, double_bars, skip_ids, heads_of, staff, res)
@@ -922,14 +939,62 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         if it is not None:
             notes.append(it)
 
+    # Reattach notes whose stem tip was severed by staff-line removal from an adjacent beamed component.
+    comp_by_id = {c.id: c for c in content}
+    beamed_notes = [n for n in notes if not n.hollow and n.flags >= 1 and n.stem in ("up", "down") and n.comp in comp_by_id and comp_by_id[n.comp].w >= 2.2 * sp]
+    if beamed_notes:
+        for nb in notes:
+            if nb.hollow or nb.flags != 0 or nb.stem not in ("up", "down") or id(nb) not in note_tips:
+                continue
+            tx, ty = note_tips[id(nb)]
+            for na in beamed_notes:
+                if na.stem != nb.stem or na.comp == nb.comp:
+                    continue
+                ca = comp_by_id[na.comp]
+                if not (ca.x0 - 0.65 * sp <= tx <= ca.x1 + 0.65 * sp):
+                    continue
+                # Must actually reach over nb's horizontal span (beam extends across the neighbour note)
+                if not (ca.x1 >= nb.bbox[0] - 0.2 * sp and ca.x0 <= nb.bbox[2] + 0.2 * sp):
+                    continue
+                # Check ink of ca near nb's stem tip (tx, ty)
+                rx0 = max(0, int(np.floor(tx - 0.65 * sp)) - ca.x0)
+                rx1 = min(ca.w, int(np.ceil(tx + 0.65 * sp)) - ca.x0 + 1)
+                ry0 = max(0, int(np.floor(ty - 0.8 * sp)) - ca.y0)
+                ry1 = min(ca.h, int(np.ceil(ty + 0.8 * sp)) - ca.y0 + 1)
+                if rx1 > rx0 and ry1 > ry0 and ca.mask[ry0:ry1, rx0:rx1].any():
+                    nb.flags = na.flags
+                    nb.duration = Fraction(1, 4 * 2**nb.flags)
+                    break
+
     tri_groups = _triplet_groups(
         notes + [i for i in res.items if i.kind == "rest"],
         tri_digits, tri_brackets, sp, other, res, bars, content=content, comp_heads=comp_heads,
     )
 
     for kind, c in accs:
+        above_staff = c.y1 <= staff.top + 0.1 * sp
+        if above_staff:
+            # Chord symbols (Bb, Eb, F#, H) sit above the staff in a text line; reject if a text
+            # character stands immediately adjacent on the same baseline or no high note follows closely.
+            in_chord_text = any(
+                o.id != c.id
+                and not comp_heads.get(o.id)
+                and 0.45 * sp <= o.h <= 2.6 * sp
+                and 0.15 * sp <= o.w <= 2.4 * sp
+                and min(o.y1, c.y1) - max(o.y0, c.y0) >= 0.35 * min(o.h, c.h)
+                and -0.15 * sp <= max(c.x0 - o.x1, o.x0 - c.x1) <= 0.65 * sp
+                for o in content
+            )
+            if in_chord_text:
+                continue
         target = _nearest_note(notes, c, sp)
+        if above_staff and target is not None:
+            ny = (target.bbox[1] + target.bbox[3]) / 2.0
+            if ny > staff.top + 0.2 * sp or abs(ny - c.cy) > 0.9 * sp:
+                target = None
         if target is None:
+            if above_staff:
+                continue
             diag("ORPHAN_ACCIDENTAL", "warning", f"accidental {kind!r} with no note to its right", c)
             _mark(res, "accidental", c.bbox, kind + "?", 0.0)
         else:
@@ -959,16 +1024,31 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     merged: list[Item] = []
     columns = 0
     for it in notes:
-        if merged and abs(merged[-1].x - it.x) <= 0.8 * sp:
+        if merged:
             prev = merged[-1]
-            take_it = it.pos > prev.pos if voice == "top" else it.pos < prev.pos
-            keep, drop = (it, prev) if take_it else (prev, it)
-            if not prev.notes or not any(n.startswith("dropped") for n in prev.notes):
-                columns += 1
-            keep.notes.append(f"dropped {'lower' if voice == 'top' else 'upper'} note pos {drop.pos}")
-            merged[-1] = keep
-        else:
-            merged.append(it)
+            dx = abs(prev.x - it.x)
+            is_same_col = dx <= 0.8 * sp
+            # Two voices a harmonic second apart are horizontally offset by ~1 notehead width (~1.0-1.3 sp).
+            is_harmonic_second = (
+                not is_same_col
+                and dx <= 1.45 * sp
+                and it.pos is not None
+                and prev.pos is not None
+                and abs(it.pos - prev.pos) == 1
+                and (
+                    (it.comp >= 0 and it.comp == prev.comp)
+                    or (it.stem is not None and prev.stem is not None and it.stem != prev.stem)
+                )
+            )
+            if is_same_col or is_harmonic_second:
+                take_it = it.pos > prev.pos if voice == "top" else it.pos < prev.pos
+                keep, drop = (it, prev) if take_it else (prev, it)
+                if not prev.notes or not any(n.startswith("dropped") for n in prev.notes):
+                    columns += 1
+                keep.notes.append(f"dropped {'lower' if voice == 'top' else 'upper'} note pos {drop.pos}")
+                merged[-1] = keep
+                continue
+        merged.append(it)
     if columns:
         which = "highest" if voice == "top" else "lowest"
         diag("CHORD_OR_POLYPHONY", "warning",
@@ -1168,6 +1248,90 @@ def _extract_volta_barlines(content: list[Comp], staff: Staff) -> list[Comp]:
     return out
 
 
+def _extract_tie_merged_barlines(
+    content: list[Comp],
+    comp_heads: dict[int, list[Head]],
+    all_holes: list[Head],
+    split_acc_ids: set[int],
+    staff: Staff,
+) -> tuple[list[Comp], set[int], list[Comp]]:
+    """Recover full-staff barlines that merged with a thin horizontal tie/slur arc crossing them.
+
+    Returns (recovered_bars, skipped_comp_ids, leftover_arc_fragments).
+    """
+    sp = staff.spacing
+    bars_out: list[Comp] = []
+    skip_out: set[int] = set()
+    frags_out: list[Comp] = []
+    next_id = -1001
+    for c in content:
+        if c.id in split_acc_ids or comp_heads.get(c.id):
+            continue
+        if c.w <= 1.0 * sp or c.w > 12.0 * sp:
+            continue
+        if not (c.y0 <= staff.top + 0.35 * sp and c.y1 >= staff.bottom - 0.35 * sp):
+            continue
+        ys0 = max(0, int(round(staff.top)) - c.y0)
+        ys1 = min(c.h, int(round(staff.bottom)) - c.y0 + 1)
+        if ys1 - ys0 < 0.85 * staff.height:
+            continue
+        sub = c.mask[ys0:ys1, :]
+        runs = [longest_run(sub[:, x]) for x in range(c.w)]
+        tall_cols = [x for x, r in enumerate(runs) if r >= 0.9 * sub.shape[0]]
+        if not tall_cols:
+            continue
+        # Group contiguous tall columns into barline stripe(s)
+        stripes: list[tuple[int, int]] = []
+        s0 = s1 = tall_cols[0]
+        for x in tall_cols[1:]:
+            if x <= s1 + 1:
+                s1 = x
+            else:
+                stripes.append((s0, s1 + 1))
+                s0 = s1 = x
+        stripes.append((s0, s1 + 1))
+        if len(stripes) != 1:
+            continue
+        ca, cb = stripes[0]
+        if cb - ca > max(3, int(round(0.45 * sp))):
+            continue
+        bx_mid = c.x0 + (ca + cb) / 2.0
+        # Barline must not extend far outside the staff (rejects volta brackets / clefs)
+        col_ys = np.nonzero(c.mask[:, ca:cb].any(axis=1))[0]
+        if not len(col_ys):
+            continue
+        if c.y0 + int(col_ys[0]) < staff.top - 0.7 * sp or c.y0 + int(col_ys[-1]) > staff.bottom + 0.7 * sp:
+            continue
+        # Must not sit next to a hollow notehead (which would mean it is a half-note stem)
+        if any(abs(h.cx - bx_mid) <= 1.2 * sp for h in all_holes):
+            continue
+        # Everything outside the barline stripe must be thin horizontal arc ink (a tie/slur), not a stem/rest
+        outside_max_run = 0
+        pad_c = max(2, int(round(0.2 * sp)))
+        for x in range(c.w):
+            if ca - pad_c <= x < cb + pad_c:
+                continue
+            r = longest_run(c.mask[:, x])
+            if r > outside_max_run:
+                outside_max_run = r
+        if outside_max_run > 0.65 * sp:
+            continue
+        bar_mask = sub[:, ca:cb].copy()
+        bars_out.append(Comp(next_id, c.x0 + ca, c.y0 + ys0, c.x0 + cb, c.y0 + ys1, int(bar_mask.sum()), bar_mask))
+        next_id -= 1
+        skip_out.add(c.id)
+        # Preserve the horizontal tie/slur pieces on either side of the barline
+        arc_mask = c.mask.copy()
+        arc_mask[:, max(0, ca - 1) : min(c.w, cb + 1)] = False
+        n_cc, lab, stats, _ = cv2.connectedComponentsWithStats(arc_mask.astype(np.uint8) * 255, connectivity=8)
+        for ci in range(1, n_cc):
+            fx, fy, fw, fh, fa = (int(v) for v in stats[ci])
+            if fw >= 0.3 * sp and fh <= 1.3 * sp and fa >= 4:
+                frags_out.append(Comp(next_id, c.x0 + fx, c.y0 + fy, c.x0 + fx + fw, c.y0 + fy + fh, fa, lab[fy : fy + fh, fx : fx + fw] == ci))
+                next_id -= 1
+    return bars_out, skip_out, frags_out
+
+
 def _detect_voltas(content: list[Comp], bar_items: list[Item], staff: Staff) -> tuple[list[tuple[int, int, int, int, int]], set[int]]:
     """Detect volta ending brackets (1., 2., ...) above the staff."""
     sp = staff.spacing
@@ -1295,7 +1459,14 @@ def _detect_mid_clefs(
             dot_pair = next(((td, bd) for td in top_d for bd in bot_d if abs(td.cx - bd.cx) <= 0.5 * sp), None)
             top_ink = int(c.mask[: max(1, c.h // 2), :].sum())
             bot_ink = int(c.mask[c.h // 2 :, :].sum())
-            top_heavy = top_ink >= 1.35 * max(1, bot_ink) and c.cy < staff.lines[2] + 0.1 * sp
+            top_heavy = (
+                top_ink >= 1.35 * max(1, bot_ink)
+                and c.cy < staff.lines[2] + 0.1 * sp
+                and c.w >= 1.35 * sp
+                and c.y0 <= staff.top + 0.35 * sp
+                and c.y1 <= staff.lines[3] + 0.5 * sp
+                and _classify_rest(c, staff) is None
+            )
             if dot_pair is not None or (not comp_heads.get(c.id, []) and (near_bar_after is not None or near_bar_before is not None) and top_heavy):
                 emit_x = (near_bar_before.x + 0.01) if near_bar_before is not None else c.cx
                 items.append(Item("clef_change", emit_x, c.bbox, 0.85, c.id, clef="bass"))
@@ -1489,9 +1660,15 @@ def _read_time_block(tail: list[Comp], idx: int, header_end: float, staff: Staff
     raw_canvas = canvas.copy()
     t = int(np.ceil(staff.thickness)) + 1
     bands = [(int(round(y)) - y0 - t // 2, int(round(y)) - y0 + t // 2) for y in staff.lines]
-    _bridge_bands(canvas, bands)  # the flat stroke of a 2, 5 or 6 lying on a staff line went with the line
+    mid0 = int(round(staff.lines[2])) - y0
+    raw_ink = raw_canvas.sum(axis=1)
+    # If numerator and denominator are already separated by an empty row near the middle line,
+    # skip bridging the middle line band so it cannot glue the two stacked digits together.
+    raw_gaps = [r for r in range(max(1, int(mid0 - 0.35 * sp)), min(raw_canvas.shape[0] - 1, int(mid0 + 0.35 * sp)) + 1) if raw_ink[r] == 0]
+    bridge_bands = [b for k, b in enumerate(bands) if not (raw_gaps and k == 2)]
+    _bridge_bands(canvas, bridge_bands)  # the flat stroke of a 2, 5 or 6 lying on a staff line went with the line
     # the two rows meet around the middle line: cut at the emptiest row near it (touching digits join at one point)
-    mid = int(round(staff.lines[2])) - y0
+    mid = mid0
     ink = canvas.sum(axis=1)
     gaps = [r for r in range(max(1, int(mid - 0.6 * sp)), min(canvas.shape[0] - 1, int(mid + 0.6 * sp)) + 1) if ink[r] == 0]
     if gaps:
