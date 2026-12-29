@@ -1,7 +1,7 @@
 # Hard Cases (Virsikirja < 0.80 Benchmark)
 
 Benchmark snapshot from `tools/compare_hymns.py --workers 6` across 751 evaluated Virsikirja hymns:
-- Mean similarity: `0.9826` (median `1.0000`, `620` exact `1.000` matches, `5` `MEASURE_OVERFULL` errors across 4 hymns — all 4 score `1.000` on pitch)
+- Mean similarity: `0.9827` (median `1.0000`, `621` exact `1.000` matches, `5` `MEASURE_OVERFULL` errors across 4 hymns — all 4 score `1.000` on pitch)
 - Remaining `< 0.80` hymns: **14** (**0** with OMR errors — all **14** have `0` OMR errors)
 
 ## 1. Clean OMR (`0` Errors) — Audio Reference / Alignment Ceiling (14 hymns)

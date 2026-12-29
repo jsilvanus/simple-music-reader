@@ -165,3 +165,82 @@ def test_bass_clef_dots_confirmed_and_key_sharp_preserved():
     assert r.clef == "bass"
     assert r.clef_confirmed is True
     assert r.key_fifths == 1
+
+
+def test_satb_shared_stem_wide_chord_and_slur_over_beam():
+    import numpy as np
+    from music_reader.cv.symbols import Comp, Head, _count_flags, _find_stem
+
+    sp = 16.0
+    # 1. Wide 6th chord (y=10..24 and y=50..64) sharing a single downward stem (y=15..100, NO stem above top head)
+    m = np.zeros((105, 20), dtype=bool)
+    m[10:25, 2:18] = True
+    m[50:65, 2:18] = True
+    m[15:104, 2:5] = True  # single downward stem extending 2.5*sp below bottom head
+    c = Comp(1, 100, 100, 120, 205, int(m.sum()), m)
+    h_top = Head(110.0, 117.5, 102.0, 110.0, 118.0, 125.0, 1.0, False)
+    h_bot = Head(110.0, 157.5, 102.0, 150.0, 118.0, 165.0, 1.0, False)
+    peers = [h_top, h_bot]
+    assert _find_stem(c, h_top, sp, col_heads=peers)[0] == "down"
+    assert _find_stem(c, h_bot, sp, col_heads=peers)[0] == "down"
+
+    # 2. Two touching stacked hollow whole notes (no stem extending past either head) -> stem is None
+    mw = np.zeros((34, 22), dtype=bool)
+    mw[0:15, 0:22] = True
+    mw[18:33, 0:22] = True
+    mw[14:19, 2:20] = True
+    cw = Comp(2, 100, 100, 122, 134, int(mw.sum()), mw)
+    wt = Head(111.0, 107.5, 100.0, 100.0, 122.0, 115.0, 0.6, True)
+    wb = Head(111.0, 125.5, 100.0, 118.0, 122.0, 133.0, 0.6, True)
+    assert _find_stem(cw, wt, sp, col_heads=[wt, wb])[0] is None
+    assert _find_stem(cw, wb, sp, col_heads=[wt, wb])[0] is None
+
+    # 3. Thin slur crossing top of a single-beamed stem (present on BOTH sides at k=0..3) -> 1 flag, not 2
+    ms = np.zeros((70, 60), dtype=bool)
+    ms[0:60, 29:32] = True       # up-stem at x=30
+    ms[0:4, 10:50] = True        # thin slur (0.25*sp) on BOTH left and right at tip
+    ms[10:19, 5:31] = True       # single 8th beam (0.56*sp) on LEFT side only
+    hs = Head(124.0, 160.0, 116.0, 153.0, 132.0, 167.0, 1.0, False)
+    cs = Comp(3, 100, 100, 160, 170, int(ms.sum()), ms)
+    assert _count_flags(cs, hs, "up", (130, 100), sp, col_heads=[hs]) == 1
+
+
+def test_satb_stemless_wide_whole_note_and_grand_staff_meter_sync():
+    import numpy as np
+    from fractions import Fraction as F
+    from types import SimpleNamespace as NS
+    from music_reader.backends.classical import _build_satb_voices
+    from music_reader.cv.symbols import Comp, Head, Item, StaffResult, analyze_staff
+    import music_reader.cv.symbols as cvsym
+    from music_reader.ir import KeySignature
+
+    sp = 16.0
+    staff = NS(
+        index=0, lines=[100.0, 116.0, 132.0, 148.0, 164.0], spacing=sp,
+        top=100.0, bottom=164.0, x0=0.0, x1=400.0, uid=0, thickness=2.0, height=64.0,
+        position=lambda y: (164.0 - y) / 8.0, y_of=lambda p: 164.0 - p * 8.0,
+    )
+    clef = Comp(0, 10, 80, 48, 184, 1500, np.ones((104, 38), bool))
+    # Wide oval whole note (1.625*sp x 0.94*sp) whose inner oval closed on a line (ink=0.85, hollow=False)
+    w_m = np.ones((15, 26), dtype=bool)
+    w_c = Comp(1, 120, 157, 146, 172, int(w_m.sum()), w_m)
+    w_h = Head(133.0, 164.0, 120.0, 157.0, 146.0, 172.0, 0.85, False)
+    orig = cvsym.find_heads
+    try:
+        cvsym.find_heads = lambda c, s: [w_h] if c.id == 1 else []
+        r = analyze_staff(staff, [clef, w_c], [], 1, 0, [], None, "top")
+        notes = [it for it in r.items if it.kind == "note"]
+        assert len(notes) == 1 and notes[0].duration == F(1) and notes[0].hollow
+        assert not any(d.code == "STEMLESS_FILLED_HEAD" for d in r.diagnostics)
+    finally:
+        cvsym.find_heads = orig
+
+    # Grand-staff time-signature sync: top staff has no meter change on sys 1, so bass staff's bogus 6/16 is cleared
+    st0 = NS(index=0)
+    st1 = NS(index=1)
+    g0_top = StaffResult(st0, clef="treble", time_signature="2/2", items=[Item("note", 10.0, (0, 0, 1, 1), 0.9, 1, pos=2, duration=F(1))])
+    g0_bot = StaffResult(st1, clef="bass", time_signature="2/2", items=[Item("note", 10.0, (0, 0, 1, 1), 0.9, 2, pos=2, duration=F(1))])
+    g1_top = StaffResult(st0, clef="treble", time_signature=None, items=[Item("note", 10.0, (0, 0, 1, 1), 0.9, 3, pos=4, duration=F(1))])
+    g1_bot = StaffResult(st1, clef="bass", time_signature="6/16", items=[Item("note", 10.0, (0, 0, 1, 1), 0.9, 4, pos=4, duration=F(1))])
+    voices = _build_satb_voices([([g0_top, g0_bot], 1, 0), ([g1_top, g1_bot], 1, 1)], KeySignature(0, "major"), [])
+    assert all(m.meter is None for v in voices for m in v.measures)

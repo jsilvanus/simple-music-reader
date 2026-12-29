@@ -132,3 +132,20 @@ def test_validate_accepts_whole_measure_rest_in_any_meter():
     for meter in ("2/4", "3/4", "6/8", "6/4"):
         s = mk([[whole_rest]], meter=meter)
         assert validate(s) == []
+
+
+def test_validate_checks_all_four_satb_voices_and_bass_range():
+    sop = Voice("S", "Soprano", [Measure(0, [n("G4", "1")]), Measure(1, [n("A4", "1")])])
+    alt = Voice("A", "Alto", [Measure(0, [n("E4", "1")]), Measure(1, [n("F4", "1"), n("G4", "1/4")])])  # overfull bar 1
+    ten = Voice("T", "Tenor", [Measure(0, [n("C4", "1")], clef="bass"), Measure(1, [n("B3", "1")])])
+    bas = Voice("B", "Bass", [Measure(0, [n("E2", "1")], clef="bass"), Measure(1, [n("G2", "1")])])  # E2 valid for bass
+    score = Score(meter=Meter(4, 4), voices=[sop, alt, ten, bas])
+    diags = validate(score)
+    assert [d.code for d in diags] == ["MEASURE_OVERFULL"]
+    assert diags[0].message.startswith("[Alto] ")
+    assert diags[0].measure == 1
+
+    # Measure-count mismatch across voices is flagged
+    bas.measures.pop()
+    diags2 = validate(score)
+    assert any(d.code == "VOICE_MEASURE_COUNT_MISMATCH" for d in diags2)

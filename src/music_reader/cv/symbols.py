@@ -552,7 +552,14 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             else:
                 found = find_heads(c, sp)
                 if beams is not None:  # a blob where a stem meets a beam (and a staff line crosses it) is not a head
-                    found = [h for h in found if not _on_beam(beams, h)]
+                    kept = [h for h in found if not _on_beam(beams, h)]
+                    if not kept and found:
+                        kept = [
+                            h for h in found
+                            if float((beams[max(0, int(h.y0)):min(beams.shape[0], int(h.y1) + 1),
+                                            max(0, int(h.x0)):min(beams.shape[1], int(h.x1) + 1)] > 0).mean()) < 0.05
+                        ]
+                    found = kept
                 heads_cache[c.id] = found
         return heads_cache[c.id]
 
@@ -646,7 +653,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
 
     read = _read_time_block(tail, idx, header_end, staff) if idx < len(tail) else None
     if read is not None and idx < len(tail):
-        r_text, _r_conf, r_lbl, _r_bb, _r_end, r_used = read
+        r_text, r_conf, r_lbl, _r_bb, _r_end, r_used = read
         if r_lbl not in ("common time 4/4", "cut time 2/2"):
             if (r_used == 1 and _is_header_note(tail[idx])) or r_text.split("+")[0].endswith("/1"):
                 read = None
@@ -801,7 +808,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         if (comp_heads[c.id] or c.id in split_acc_ids or c.h < 2.2 * sp or c.w > 1.5 * sp
                 or classify_accidental(c, sp) or _classify_rest(c, staff) is not None):
             continue
-        if c.w > 0.7 * sp and len(strokes(c, 0.55)) != 1:
+        if c.w > 0.7 * sp and len(strokes(c, 0.55)) > 1:
             continue
         matched = False
         x_pad = 1.2 * sp if c.w <= 0.7 * sp else 0.4 * sp
@@ -1193,8 +1200,6 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             opp_cols += 1
             if max(n.pos for n in ups) >= min(n.pos for n in dns):
                 ordered_opp += 1
-    opposing_voices = opp_cols >= 2 and ordered_opp >= 0.75 * opp_cols
-
     bar_xs = sorted(b.x for b in bar_items)
 
     def _bar_idx(x: float) -> int:
@@ -1205,6 +1210,33 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             else:
                 break
         return bi
+
+    # Also detect staggered opposing-stem bars where an upper voice (stem up) and a lower voice (stem down)
+    # are horizontally offset within the same measure (inverted relative to monophonic stem direction rules).
+    staggered_opp = 0
+    for i_c, col_a in enumerate(cols):
+        if len(col_a) != 1:
+            continue
+        na = col_a[0]
+        if na.stem not in ("up", "down") or na.pos is None:
+            continue
+        ba = _bar_idx(na.x)
+        for col_b in cols[i_c + 1 :]:
+            nb = col_b[0]
+            if nb.x - na.x > 2.8 * sp or _bar_idx(nb.x) != ba:
+                break
+            if len(col_b) != 1 or nb.stem not in ("up", "down") or nb.stem == na.stem or nb.pos is None:
+                continue
+            up_n, dn_n = (na, nb) if na.stem == "up" else (nb, na)
+            if up_n.pos >= dn_n.pos + 1 and (up_n.pos >= 4 or dn_n.pos <= 3):
+                staggered_opp += 1
+                break
+    multi_cols = sum(1 for col in cols if len(col) > 1)
+    opposing_voices = (
+        (opp_cols >= 2 and ordered_opp >= 0.75 * opp_cols)
+        or (opp_cols + staggered_opp >= 2 and (opp_cols == 0 or ordered_opp >= 0.75 * opp_cols))
+        or (multi_cols >= 2 and staggered_opp >= 1 and (opp_cols == 0 or ordered_opp >= 0.75 * opp_cols))
+    )
 
     want_stem = "up" if voice == "top" else "down"
     other_stem = "down" if voice == "top" else "up"
@@ -2295,6 +2327,12 @@ def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res
     both_stems = _has_both_stems(c, h, sp) if (c is not None and stem is not None and not has_vertical_peer) else False
     flags = _count_flags(c, h, stem, tip_pt, sp, col_heads=col_heads) if stem else 0
     if stem is None:
+        # On upscaled or slightly bold scores, a whole note sitting on a staff line can have its inner
+        # oval partially closed (ink >= 0.80), but its wide oval aspect ratio (w >= 1.40 sp, w >= 1.35*h)
+        # distinguishes it cleanly from a stemless filled quarter notehead.
+        if (not hollow and c is not None and 1.40 * sp <= c.w <= 2.2 * sp
+                and 0.65 * sp <= c.h <= 1.30 * sp and c.w >= 1.35 * c.h):
+            hollow = True
         dur = Fraction(1) if hollow else Fraction(1, 4)
         if not hollow:
             if conf < 0.25:
@@ -2335,7 +2373,8 @@ def _find_stem(c: Comp, h: Head, sp: float, col_heads: Optional[list[Head]] = No
     half = (h.y1 - h.y0) / 2
     best_up = (0.0, 0, 0)    # (ext, x, tip_r0)
     best_dn = (0.0, 0, 0)    # (ext, x, tip_r1)
-    xa, xb = int(h.x0 - 0.25 * sp - c.x0), int(h.x1 + 0.25 * sp - c.x0)
+    x_pad = 0.10 * sp if h.hollow else 0.25 * sp
+    xa, xb = int(h.x0 - x_pad - c.x0), int(h.x1 + x_pad - c.x0)
     for x in range(max(0, xa), min(c.w, xb + 1)):
         for r0, r1 in _runs(m[:, x]):
             if r1 < ya or r0 > yb:
@@ -2350,7 +2389,9 @@ def _find_stem(c: Comp, h: Head, sp: float, col_heads: Optional[list[Head]] = No
         top_cy = min(o.cy for o in col_heads)
         bot_cy = max(o.cy for o in col_heads)
         if bot_cy - top_cy >= 0.7 * sp:
-            # Check if the component truly has BOTH an upward stem above top_cy and a downward stem below bot_cy
+            # Measure true stem extension beyond the outermost heads in the vertical stack so a stem
+            # connecting two chord heads (e.g. a 5th/6th on one shared stem) isn't misread as opposing,
+            # and two touching stacked whole notes aren't mistaken for half notes.
             top_up_ext = (top_cy - c.y0) - best_up[2] - half if best_up[0] > 0 else 0.0
             bot_dn_ext = best_dn[2] - (bot_cy - c.y0) - half if best_dn[0] > 0 else 0.0
             if top_up_ext >= 1.25 * sp and bot_dn_ext >= 1.25 * sp:
@@ -2358,6 +2399,12 @@ def _find_stem(c: Comp, h: Head, sp: float, col_heads: Optional[list[Head]] = No
                 if h.cy <= mid_cy:
                     return "up", best_up[0] - half, (c.x0 + best_up[1], c.y0 + best_up[2])
                 return "down", best_dn[0] - half, (c.x0 + best_dn[1], c.y0 + best_dn[2])
+            if top_up_ext >= 1.25 * sp and bot_dn_ext < 1.0 * sp:
+                return "up", best_up[0] - half, (c.x0 + best_up[1], c.y0 + best_up[2])
+            if bot_dn_ext >= 1.25 * sp and top_up_ext < 1.0 * sp:
+                return "down", best_dn[0] - half, (c.x0 + best_dn[1], c.y0 + best_dn[2])
+            if h.hollow and top_up_ext < 1.0 * sp and bot_dn_ext < 1.0 * sp:
+                return None, 0, None
 
     if best_up[0] >= best_dn[0]:
         ext, direction, x, tip = best_up[0], ("up" if best_up[0] > 0 else None), best_up[1], best_up[2]
@@ -2397,17 +2444,21 @@ def _count_flags(c: Comp, h: Head, direction: str, tip, sp: float,
     max_gap = max(2, int(round(0.70 * sp)))
 
     def _scan_offset(offset_sp: float, max_k: int) -> int:
-        res_best = 0
+        side_info: dict[int, tuple[int, list[tuple[int, int]]]] = {}
         for side in (-1, 1):
             x = int(round(sx + side * offset_sp * sp - c.x0))
             if not 0 <= x < c.w:
                 continue
             y_tip = int(tip_y - c.y0)
             step = 1 if direction == "up" else -1  # walk from the tip toward the head
-            n_runs, inrun, run_len, gap_len = 0, False, 0, 0
+            n_runs, inrun, run_len, run_k0, gap_len = 0, False, 0, 0, 0
+            raw_runs: list[tuple[int, int]] = []
 
-            def close(rlen):
-                return max(1, int(round((rlen / sp + 0.25) / 0.75))) if rlen >= 0.15 * sp else 0
+            def close(rlen, rk0):
+                cnt = max(1, int(round((rlen / sp + 0.25) / 0.75))) if rlen >= 0.15 * sp else 0
+                if cnt > 0:
+                    raw_runs.append((rk0, rlen))
+                return cnt
 
             for k in range(max_k):
                 y = y_tip + step * k
@@ -2416,25 +2467,41 @@ def _count_flags(c: Comp, h: Head, direction: str, tip, sp: float,
                 py = c.y0 + y
                 if any(ya <= py <= yb for ya, yb in head_bands):
                     if inrun:
-                        n_runs += close(run_len)
+                        n_runs += close(run_len, run_k0)
                     inrun, run_len = False, 0
                     break
                 if m[y, x]:
+                    if not inrun:
+                        run_k0 = k
                     run_len += 1
                     inrun = True
                     gap_len = 0
                 else:
                     if inrun:
-                        n_runs += close(run_len)
+                        n_runs += close(run_len, run_k0)
                         inrun, run_len = False, 0
                     if n_runs > 0:
                         gap_len += 1
                         if gap_len > max_gap:
                             break
             if inrun:
-                n_runs += close(run_len)
-            res_best = max(res_best, n_runs)
-        return res_best
+                n_runs += close(run_len, run_k0)
+            side_info[side] = (n_runs, raw_runs)
+        if not side_info:
+            return 0
+        # A thin slur arch crossing over the top of a beamed stem creates a <=0.34*sp run near k=0 on BOTH
+        # sides of the stem while the real beam sits lower on only one side; do not count the slur as a 2nd beam.
+        if -1 in side_info and 1 in side_info:
+            (nl, rl), (nr, rr) = side_info[-1], side_info[1]
+            for main_s, other_s in ((-1, 1), (1, -1)):
+                nm, rm = side_info[main_s]
+                no, ro = side_info[other_s]
+                if (nm >= 2 and no == 1 and len(rm) >= 2 and len(ro) == 1
+                        and rm[0][0] <= 0.45 * sp and rm[0][1] <= 0.34 * sp
+                        and ro[0][0] <= 0.45 * sp and ro[0][1] <= 0.34 * sp
+                        and rm[1][1] >= 0.40 * sp):
+                    side_info[main_s] = (nm - 1, rm[1:])
+        return max(n for n, _ in side_info.values())
 
     best = _scan_offset(0.55, int(2.2 * sp))
     if best == 0:

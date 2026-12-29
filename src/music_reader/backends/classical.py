@@ -681,14 +681,22 @@ def _build_satb_voices(
     max_staves = max((len(g) for g, _, _ in all_groups), default=1)
     by_staff_idx: dict[int, list[tuple[cvsym.StaffResult, int, int]]] = {k: [] for k in range(max_staves)}
     for group, pno, si in all_groups:
-        # Share a detected non-zero key signature across staves of the same grand-staff system
+        # Share a detected non-zero key signature and system-level time signature across staves of a grand staff
         sys_key = next((r.key_fifths for r in group if r.key_fifths), None)
+        sys_meter = group[0].time_signature if group else None
         for k, r in enumerate(group):
             if sys_key is not None and not r.key_fifths:
                 r.key_fifths = sys_key
                 r_bot = getattr(r, "_alt_bottom", None)
                 if r_bot is not None and not r_bot.key_fifths:
                     r_bot.key_fifths = sys_key
+            if k > 0 and len(group) >= 2:
+                # Synchronize grand-staff time signatures with the top staff so a misread lower-staff
+                # header glyph never forces a spurious meter change on Tenor/Bass.
+                r.time_signature = sys_meter
+                r_bot = getattr(r, "_alt_bottom", None)
+                if r_bot is not None:
+                    r_bot.time_signature = sys_meter
             by_staff_idx[k].append((r, pno, si))
 
     voices = []
