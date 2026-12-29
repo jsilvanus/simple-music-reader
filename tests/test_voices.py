@@ -244,3 +244,65 @@ def test_satb_stemless_wide_whole_note_and_grand_staff_meter_sync():
     g1_bot = StaffResult(st1, clef="bass", time_signature="6/16", items=[Item("note", 10.0, (0, 0, 1, 1), 0.9, 4, pos=4, duration=F(1))])
     voices = _build_satb_voices([([g0_top, g0_bot], 1, 0), ([g1_top, g1_bot], 1, 1)], KeySignature(0, "major"), [])
     assert all(m.meter is None for v in voices for m in v.measures)
+
+
+def test_treble_8_clef_musicxml_and_mixed_meter_inference():
+    from fractions import Fraction as F
+    import numpy as np
+    from music_reader.assemble import build_voice, infer_meter
+    from music_reader.cv import staff as cvstaff
+    from music_reader.cv import symbols as cvsym
+    from music_reader.export.musicxml import export_musicxml
+    from music_reader.ir import Event, KeySignature, Measure, Pitch, Score, Voice
+
+    sp = 16.0
+    lines = [100.0 + i * sp for i in range(5)]
+    staff = cvstaff.Staff(lines, 40, 500, sp, 1.5, n_lines=5)
+    # 1. Separate '8' directly beneath treble clef -> treble_8 (sounds 1 octave lower)
+    clef_m = np.ones((int(7.2 * sp), int(2.4 * sp)), dtype=bool)
+    clef_c = cvsym.Comp(1, 50, 74, 50 + clef_m.shape[1], 74 + clef_m.shape[0], int(clef_m.sum()), clef_m)
+    m8 = np.ones((16, 12), dtype=bool)
+    m8[2:7, 3:9] = False
+    m8[9:14, 3:9] = False
+    c8 = cvsym.Comp(2, 62, clef_c.y1 + 1, 74, clef_c.y1 + 17, int(m8.sum()), m8)
+    r = cvsym.analyze_staff(staff, [clef_c, c8], [], 1, 0, [], None, "top")
+    assert r.clef == "treble_8"
+    assert r.clef_confirmed is True
+
+    # Build voice and verify pitch is 1 octave lower (pos=2 -> G3, not G4) + MusicXML octave-change=-1
+    r.items.append(cvsym.Item("note", 140.0, (132, 140, 148, 156), 0.95, 3, pos=2, duration=F(1, 4)))
+    v = build_voice([(r, 1, 0)], KeySignature(0, "major"), [])
+    notes = [e for e in v.events() if e.kind == "note"]
+    assert [str(n.pitch) for n in notes] == ["G3"]
+    xml = export_musicxml(Score(voices=[v]))
+    assert "<clef-octave-change>-1</clef-octave-change>" in xml
+
+    # 2. Mixed/free-meter piece (3-way tie at < 45% consensus) must infer None, not force 3/4
+    bars = [
+        Measure(i, [Event("note", d, Pitch("C", 4, 0), F(0), i)])
+        for i, d in enumerate([F(1), F(3, 4), F(1, 2), F(3, 4), F(1), F(1), F(1, 2), F(7, 8), F(1, 2)])
+    ]
+    assert infer_meter(bars) is None
+
+
+def test_tilted_lilypond_half_note_hole_and_grand_staff_barline_peeling():
+    import cv2
+    import numpy as np
+    from music_reader.cv import symbols as cvsym
+
+    sp = 16.0
+    # 1. Tilted LilyPond space-sitting half note hole (h = 13 = 0.81*sp, w = 18 = 1.12*sp, fill ~ 0.48)
+    bw = np.full((60, 60), 255, dtype=np.uint8)
+    cv2.ellipse(bw, (30, 30), (9, 4), -32, 0, 360, 0, -1)
+    holes = cvsym.find_holes(bw, sp)
+    assert len(holes) == 1 and holes[0].hollow is True
+
+    # 2. Grand-staff barline (h = 15*sp) touched by a horizontal tie -> peeled into barline + tie pieces
+    res = np.zeros((280, 140), dtype=np.uint8)
+    res[20:260, 70:73] = 255  # 240px = 15*sp continuous grand-staff barline
+    res[190:194, 40:100] = 255  # tie crossing the barline
+    comps = cvsym.extract_components(res, sp)
+    bar_c = [c for c in comps if c.h >= 230 and c.w <= 6]
+    tie_c = [c for c in comps if c.h <= 10 and c.w >= 20]
+    assert len(bar_c) == 1
+    assert len(tie_c) == 2

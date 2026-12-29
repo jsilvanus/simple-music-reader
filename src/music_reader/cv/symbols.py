@@ -50,12 +50,51 @@ class Comp:
 def extract_components(res: np.ndarray, sp: float) -> list[Comp]:
     n, lab, stats, _ = cv2.connectedComponentsWithStats(res, connectivity=8)
     min_area = max(4, int(0.08 * sp * sp))
-    comps = []
+    comps: list[Comp] = []
+    next_id = n + 1
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in stats[i])
         if a < min_area:
             continue
-        comps.append(Comp(i, x, y, x + w, y + h, a, lab[y : y + h, x : x + w] == i))
+        mask = lab[y : y + h, x : x + w] == i
+        # A grand-staff barline (spanning >= 11*sp continuously across treble + bass staves)
+        # can touch a tie/slur/notehead and merge into a wide component. Peel the thin vertical
+        # barline columns cleanly so both staves receive the barline and the touched symbol stays intact.
+        if h >= 11.0 * sp and w > 0.5 * sp:
+            runs = np.array([longest_run(mask[:, col]) for col in range(w)])
+            bar_cols = runs >= 0.92 * h
+            if bar_cols.any():
+                bar_spans: list[tuple[int, int]] = []
+                col = 0
+                while col < w:
+                    if bar_cols[col]:
+                        c0 = col
+                        while col < w and bar_cols[col]:
+                            col += 1
+                        if col - c0 <= max(3, int(round(0.45 * sp))):
+                            bar_spans.append((c0, col))
+                    else:
+                        col += 1
+                if bar_spans:
+                    rem = mask.copy()
+                    for c0, c1 in bar_spans:
+                        sub = mask[:, c0:c1]
+                        ba = int(sub.sum())
+                        if ba >= min_area:
+                            comps.append(Comp(next_id, x + c0, y, x + c1, y + h, ba, sub.copy()))
+                            next_id += 1
+                        rem[:, max(0, c0 - 1) : min(w, c1 + 1)] = False
+                    rn, rlab, rstats, _ = cv2.connectedComponentsWithStats(rem.astype(np.uint8), connectivity=8)
+                    for ri in range(1, rn):
+                        rx, ry, rw, rh, ra = (int(v) for v in rstats[ri])
+                        if ra < min_area:
+                            continue
+                        comps.append(
+                            Comp(next_id, x + rx, y + ry, x + rx + rw, y + ry + rh, ra, rlab[ry : ry + rh, rx : rx + rw] == ri)
+                        )
+                        next_id += 1
+                    continue
+        comps.append(Comp(i, x, y, x + w, y + h, a, mask))
     comps.sort(key=lambda c: c.x0)
     return comps
 
@@ -186,10 +225,11 @@ def find_holes(bw: np.ndarray, sp: float, half_out: Optional[list[Head]] = None)
             if 0.25 * sp <= h <= 0.8 * sp and 0.42 <= fill <= 1.0 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
                 out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
                 continue
-            # Whole notes can have a slightly rounder, taller oval hole (up to ~0.90 sp), whereas rectangular
-            # pockets between staff lines and vertical strokes have fill >= 0.90.
-            if (0.8 * sp < h <= 0.90 * sp and 0.55 * sp <= w <= 1.15 * sp
-                    and 0.55 <= fill <= 0.88 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.90):
+            # Whole notes and tilted LilyPond/Emmentaler half notes sitting in a space can have a taller
+            # oval hole (0.80..0.90 sp) with diagonal fill ~0.42..0.88, whereas rectangular pockets
+            # between staff lines and vertical strokes have fill >= 0.90.
+            if (0.8 * sp < h <= 0.90 * sp and 0.50 * sp <= w <= 1.25 * sp
+                    and 0.42 <= fill <= 0.88 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85):
                 out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
                 continue
         # Split half-hole cut by a staff line
@@ -530,6 +570,36 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         _mark(res, "clef", clef.bbox, f"clef h={clef.h / sp:.1f}sp")
         if clef.h >= 5.0 * sp:
             res.clef_confirmed = True
+            # Check for choral Tenor octave-down clef ("treble_8"): small '8' directly beneath the treble clef
+            # (either as a separate component or merged onto the clef's bottom tail).
+            def _has_enclosed_loop(mask: np.ndarray) -> bool:
+                pad_inv = np.pad((~mask).astype(np.uint8), 1, constant_values=1)
+                n_w, lab_w, st_w, _ = cv2.connectedComponentsWithStats(pad_inv, connectivity=4)
+                bg = int(lab_w[0, 0])
+                return any(int(st_w[k, cv2.CC_STAT_AREA]) >= 2 for k in range(1, n_w) if k != bg)
+
+            c8 = next(
+                (
+                    d for d in rest
+                    if d.id != clef.id
+                    and clef.x0 - 0.2 * sp <= d.cx <= clef.x1 + 0.2 * sp
+                    and clef.y1 - 0.15 * sp <= d.y0 <= clef.y1 + 0.65 * sp
+                    and 0.35 * sp <= d.w <= 1.10 * sp
+                    and 0.55 * sp <= d.h <= 1.35 * sp
+                    and _has_enclosed_loop(d.mask)
+                ),
+                None,
+            )
+            if c8 is not None:
+                res.clef = "treble_8"
+                bass_dot_ids.add(c8.id)
+                _mark(res, "clef", c8.bbox, "treble_8")
+            elif clef.y1 - staff.bottom >= 2.15 * sp and clef.h >= 7.8 * sp:
+                bot_strip = clef.mask[max(0, clef.h - int(round(1.1 * sp))) :, :]
+                cols_b = np.nonzero(bot_strip.any(axis=0))[0]
+                if len(cols_b) and 0.35 * sp <= (cols_b[-1] - cols_b[0] + 1) <= 1.25 * sp and _has_enclosed_loop(bot_strip):
+                    res.clef = "treble_8"
+                    _mark(res, "clef", clef.bbox, "treble_8")
         elif bpair is not None:
             res.clef = "bass"
             res.clef_confirmed = True
@@ -540,7 +610,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             diag("CLEF_BASS_GUESSED", "warning", "clef looks like a bass clef; pitches are computed for a bass staff but this is a guess", clef)
         else:
             diag("CLEF_UNCERTAIN", "warning", "clef shape is ambiguous; treble clef assumed", clef)
-    base = BASE_BASS if res.clef == "bass" else BASE_TREBLE
+    base = BASE_BASS if res.clef == "bass" else (BASE_TREBLE - 7 if res.clef == "treble_8" else BASE_TREBLE)
 
     tail = [c for c in rest if c.id not in bass_dot_ids and (clef is None or c.x0 >= header_end - 0.3 * sp)]
     heads_cache: dict[int, list[Head]] = {}
@@ -1271,7 +1341,10 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                     # On an opposing-stem polyphonic staff, a lone opposite-stem note belongs to the other
                     # voice when our voice is already sustaining a longer note in the same measure, OR when
                     # its pitch sits on the other voice's side of the staff (not a natural solo-stem flip).
-                    sustaining_same_bar = (b_idx == last_kept_bar and last_kept_dur >= Fraction(3, 8))
+                    sustaining_same_bar = (
+                        b_idx == last_kept_bar
+                        and (last_kept_dur >= Fraction(3, 8) or (it.duration is not None and last_kept_dur > it.duration))
+                    )
                     natural_solo_flip = (
                         (voice == "top" and it.pos is not None and it.pos >= 6)
                         or (voice == "bottom" and it.pos is not None and it.pos <= 2)

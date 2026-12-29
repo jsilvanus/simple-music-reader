@@ -20,6 +20,23 @@ def _base_and_dots(d: Fraction):
     return None, 0
 
 
+def _write_clef(at: ET.Element, active_clef: str) -> None:
+    clef = ET.SubElement(at, "clef")
+    if active_clef == "bass":
+        ET.SubElement(clef, "sign").text = "F"
+        ET.SubElement(clef, "line").text = "4"
+    elif active_clef == "treble_8":
+        ET.SubElement(clef, "sign").text = "G"
+        ET.SubElement(clef, "line").text = "2"
+        ET.SubElement(clef, "clef-octave-change").text = "-1"
+    elif len(active_clef) == 2 and active_clef[0] in ("c", "f") and active_clef[1] in "1234":
+        ET.SubElement(clef, "sign").text = active_clef[0].upper()
+        ET.SubElement(clef, "line").text = active_clef[1]
+    else:
+        ET.SubElement(clef, "sign").text = "G"
+        ET.SubElement(clef, "line").text = "2"
+
+
 def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
     part = ET.SubElement(root, "part", id=part_id)
     meter = score.meter
@@ -46,9 +63,7 @@ def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
                 ET.SubElement(t, "beats").text = str(meter.numerator)
                 ET.SubElement(t, "beat-type").text = str(meter.denominator)
             active_clef = m.clef or "treble"
-            clef = ET.SubElement(at, "clef")
-            ET.SubElement(clef, "sign").text = "F" if active_clef == "bass" else "G"
-            ET.SubElement(clef, "line").text = "4" if active_clef == "bass" else "2"
+            _write_clef(at, active_clef)
         else:
             key_changed = m.key_fifths is not None and m.key_fifths != active_fifths
             clef_changed = m.clef is not None and m.clef != active_clef
@@ -61,9 +76,7 @@ def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
                     ET.SubElement(key, "mode").text = "major"
                 if clef_changed:
                     active_clef = m.clef
-                    clef = ET.SubElement(at, "clef")
-                    ET.SubElement(clef, "sign").text = "F" if active_clef == "bass" else "G"
-                    ET.SubElement(clef, "line").text = "4" if active_clef == "bass" else "2"
+                    _write_clef(at, active_clef)
         if m.repeat_start or volta_start:
             bl = ET.SubElement(me, "barline", location="left")
             if volta_start:

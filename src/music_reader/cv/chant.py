@@ -152,7 +152,14 @@ def _try_split_do_clef(comps: list[Comp], idx: int, staff: Staff, sp: float) -> 
         top_r = float(merged.mask[:h3, rx:].mean())
         mid_r = float(merged.mask[h3:h6, rx:].mean()) if h6 > h3 else 0.0
         bot_r = float(merged.mask[h6:, rx:].mean())
-        if left_cov >= 0.65 and top_r >= 0.30 and bot_r >= 0.30 and mid_r <= 0.35 * min(top_r, bot_r):
+        pos_f = _pos(staff, merged.cy)
+        on_line = abs(pos_f - 2 * round(pos_f / 2.0)) <= 0.45
+        sym_halves = (
+            min(top_c.w, bot_c.w) >= 0.65 * max(top_c.w, bot_c.w)
+            and min(top_c.h, bot_c.h) >= 0.60 * max(top_c.h, bot_c.h)
+            and gap >= 0.12 * sp
+        )
+        if left_cov >= 0.65 and top_r >= 0.30 and bot_r >= 0.30 and on_line and (mid_r <= 0.35 * min(top_r, bot_r) or sym_halves):
             return f"c{_snap_line_number(staff, merged.cy)}", [idx, j]
     return None
 
@@ -327,7 +334,43 @@ def is_hollow_square(c: Comp, sp: float) -> bool:
 
 
 def _split_staircase_blob(c: Comp, x: int, y: int, w: int, h: int, blob: np.ndarray, pad: int, sp: float) -> Optional[list[Head]]:
-    """Split two diagonally touching square heads (clivis / ascending pair) that overlapped by 1 row."""
+    """Split merged horizontal/stepwise square-head chains (clivis, 3-note torculus, 4-note compounds, bistropha)."""
+    # 1. Wide multi-head horizontal chain (e.g. 3-note stepwise torculus w ~ 1.5*sp, 4-note compounds, tristropha)
+    if 1.18 * sp <= w <= 3.6 * sp and 0.45 * sp <= h <= 1.8 * sp:
+        k = max(2, min(5, int(round(w / (0.52 * sp)))))
+        heads: list[Head] = []
+        for s_i in range(k):
+            xs0 = int(round(s_i * w / k))
+            xs1 = int(round((s_i + 1) * w / k))
+            if xs1 <= xs0:
+                continue
+            sub = blob[:, xs0:xs1]
+            ys, xs = np.nonzero(sub)
+            if len(ys) < max(4, int(0.06 * sp * sp)):
+                continue
+            by0, by1 = int(ys.min()), int(ys.max()) + 1
+            if by1 - by0 < max(2, int(0.28 * sp)):
+                continue
+            bx0, bx1 = xs0 + int(xs.min()), xs0 + int(xs.max()) + 1
+            cx = c.x0 + x + xs0 + float(xs.mean()) - pad
+            cy = c.y0 + y + float(ys.mean()) - pad
+            ink = float(sub[by0:by1, int(xs.min()) : int(xs.max()) + 1].mean())
+            heads.append(Head(cx, cy, c.x0 + x + bx0 - pad, c.y0 + y + by0 - pad, c.x0 + x + bx1 - pad, c.y0 + y + by1 - pad, ink, False))
+        if len(heads) >= 2:
+            # A monotonically descending thick diagonal blob is a 2-note porrectus ribbon
+            # (start pitch -> end pitch), NOT 3-4 separate puncta.
+            if (
+                len(heads) >= 3
+                and heads[-1].cy - heads[0].cy >= 0.35 * sp
+                and all(heads[t + 1].cy >= heads[t].cy - 0.12 * sp for t in range(len(heads) - 1))
+            ):
+                return [heads[0], heads[-1]]
+            # Accept if vertical pitch steps occur (torculus/scandicus/clivis) OR width clearly holds multiple puncta
+            y_span = max(hh.cy for hh in heads) - min(hh.cy for hh in heads)
+            if y_span >= 0.30 * sp or w >= 1.30 * sp:
+                return heads
+
+    # 2. Two diagonally touching square heads (clivis / ascending pair) that overlapped by 1 row
     if not (0.80 * sp <= w <= 1.7 * sp and 0.78 * sp <= h <= 1.7 * sp):
         return None
     my, mx = h // 2, w // 2
@@ -341,7 +384,7 @@ def _split_staircase_blob(c: Comp, x: int, y: int, w: int, h: int, blob: np.ndar
     is_asc = bl >= 0.60 and tr >= 0.60 and tl <= 0.30 and br <= 0.30
     if not (is_desc or is_asc):
         return None
-    heads: list[Head] = []
+    heads = []
     for xs0, xs1 in ((0, mx), (mx, w)):
         sub = blob[:, xs0:xs1]
         ys, xs = np.nonzero(sub)
@@ -431,6 +474,43 @@ def _col_thick_run_center(col: np.ndarray, min_len: int) -> Optional[float]:
         else:
             r += 1
     return best_mid if best_len >= min_len else None
+
+
+def _extract_descending_ribbon(c: Comp, x_end: int, sp: float) -> Optional[list[tuple[Head, str]]]:
+    """Detect a 2-note descending diagonal porrectus ribbon in columns [0..x_end) of component c.
+
+    Handles both bare 2-note porrectus ribbons (when the 3rd note is a separate component) and
+    the left diagonal half of 4-note porrectus flexus compounds (ribbon + right clivis).
+    """
+    if x_end < int(0.85 * sp) or c.h < 0.85 * sp:
+        return None
+    m = c.mask[:, :x_end]
+    min_run = max(3, int(round(0.25 * sp)))
+    centers: list[tuple[int, float]] = []
+    for x in range(x_end):
+        yc = _col_thick_run_center(m[:, x], min_run)
+        if yc is not None:
+            centers.append((x, yc))
+    if len(centers) < max(5, int(0.55 * x_end)):
+        return None
+    left_pts = centers[: max(1, len(centers) // 4)]
+    right_pts = centers[-max(1, len(centers) // 4) :]
+    x_l, yl = min(left_pts, key=lambda p: p[1])
+    x_r, yr = max(right_pts, key=lambda p: p[1])
+    if x_r - x_l < 0.65 * sp or yr - yl < 0.40 * sp:
+        return None
+    # Verify monotonic overall descent across middle columns (not a horizontal bar or arch)
+    mid_ys = [y for x, y in centers if x_l < x < x_r]
+    if not mid_ys:
+        return None
+    mid_med = float(np.median(mid_ys))
+    if not (yl + 0.10 * sp <= mid_med <= yr - 0.10 * sp):
+        return None
+    r = 0.35 * sp
+    return [
+        (Head(c.x0 + x_l, c.y0 + yl, c.x0 + x_l - r, c.y0 + yl - r, c.x0 + x_l + r, c.y0 + yl + r, 0.85, False), "porrectus"),
+        (Head(c.x0 + x_r, c.y0 + yr, c.x0 + x_r - r, c.y0 + yr - r, c.x0 + x_r + r, c.y0 + yr + r, 0.85, False), "porrectus"),
+    ]
 
 
 def _detect_porrectus(c: Comp, sp: float) -> Optional[list[tuple[Head, str]]]:
@@ -567,11 +647,13 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
         if 1.45 * sp <= h <= 3.0 * sp and 0.45 * sp <= w <= 1.5 * sp and a >= 0.7 * sp * sp:
             podatus_pairs.extend(_split_podatus_blob(c, x, y, w, h, m, pad, sp))
             continue
-        if not (0.11 * sp * sp <= a <= 2.2 * sp * sp and 0.32 * sp <= w <= 1.6 * sp and 0.32 * sp <= h <= 1.5 * sp):
+        if not (0.11 * sp * sp <= a <= 3.6 * sp * sp and 0.32 * sp <= w <= 3.6 * sp and 0.32 * sp <= h <= 1.8 * sp):
             continue
         stair = _split_staircase_blob(c, x, y, w, h, lab[y : y + h, x : x + w] == i, pad, sp)
         if stair is not None:
             raw_heads.extend(stair)
+            continue
+        if not (a <= 2.2 * sp * sp and w <= 1.6 * sp and h <= 1.5 * sp):
             continue
         ink = float((m[lab == i] > 0).mean())
         raw_heads.append(Head(
@@ -589,6 +671,20 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
         porrectus = _detect_porrectus(c, sp)
         if porrectus is not None:
             return porrectus
+
+    # Check for a descending porrectus ribbon left of detected right-side heads (e.g. 4-note porrectus flexus)
+    # or a standalone 2-note descending diagonal ribbon when no square heads survived opening.
+    if c.w >= 1.25 * sp and c.h >= 0.85 * sp:
+        if raw_heads:
+            min_hx = min(int(np.floor(h.x0 - c.x0)) for h in raw_heads)
+            if min_hx >= int(0.95 * sp):
+                ribbon = _extract_descending_ribbon(c, min_hx, sp)
+                if ribbon is not None:
+                    raw_heads.extend(h for h, _ in ribbon)
+        elif not podatus_pairs:
+            ribbon = _extract_descending_ribbon(c, c.w, sp)
+            if ribbon is not None:
+                return ribbon
 
     # Recover any jagged quilisma noteheads eroded by the square opening (e.g. quilisma-pes)
     if raw_heads and c.w >= 0.85 * sp:
@@ -799,6 +895,8 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
 
     for idx, c in enumerate(comps):
         if idx in header_used or idx in merged_skip or idx in consumed_mid:
+            continue
+        if c.x1 < staff.x0 - 0.3 * sp or (res.clef_confirmed and c.cx < header_x1 - 0.1 * sp):
             continue
 
         if idx in divisio_map:

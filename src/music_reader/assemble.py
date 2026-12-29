@@ -25,6 +25,7 @@ _ALTER = {"#": 1, "b": -1, "n": 0}
 
 CLEF_BASE: dict[str, int] = {
     "treble": BASE_TREBLE,
+    "treble_8": BASE_TREBLE - 7,
     "bass": BASE_BASS,
     "c1": 28,  # C4 on line 1 (pos 0)
     "c2": 26,  # C4 on line 2 (pos 2)
@@ -46,6 +47,8 @@ def infer_meter(measures: list[Measure]) -> Optional[Meter]:
     s, count = Counter(full).most_common(1)[0]
     if len(full) >= 2 and (count < 2 and count < 0.5 * len(full) or len(set(full)) == len(full)):
         return None  # no consensus (e.g. barless chant phrases of varying lengths)
+    if len(full) >= 4 and count < 0.45 * len(full):
+        return None  # mixed-meter / free-meter piece with no dominant bar length
     # Standard inferred meters are between 3/8 and 6/4 / 12/8 (3/8 to 3/2); longer bars are barless chants
     if not (Fraction(3, 8) <= s <= Fraction(3, 2)):
         return None

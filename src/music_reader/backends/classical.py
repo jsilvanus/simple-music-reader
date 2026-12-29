@@ -598,9 +598,9 @@ def _lyric_ink_densities(bw: np.ndarray, groups: list, si: int) -> list[float]:
 
 def _score_staff(res: cvsym.StaffResult, lyric_density: float) -> float:
     """Score a candidate staff for likelihood of carrying the melody."""
-    score = 3.0 if res.clef == "treble" else 0.0
+    score = 3.0 if res.clef == "treble" else (1.0 if res.clef == "treble_8" else 0.0)
     score += 3.5 * min(1.0, max(0.0, lyric_density - 0.02) / 0.15)
-    base = cvsym.BASE_BASS if res.clef == "bass" else cvsym.BASE_TREBLE
+    base = cvsym.BASE_BASS if res.clef == "bass" else (cvsym.BASE_TREBLE - 7 if res.clef == "treble_8" else cvsym.BASE_TREBLE)
     pitches = [base + it.pos for it in res.items if it.kind == "note" and it.pos is not None]
     if pitches:
         med = float(np.median(pitches))

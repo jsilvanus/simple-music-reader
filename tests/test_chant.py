@@ -843,3 +843,43 @@ def test_clivis_third_order_quilisma_pes_trailing_custos_and_minor_divisio():
     assert len(voice.measures) == 1  # minor divisio did NOT close the measure
     notes = list(voice.events())
     assert [str(n.pitch) for n in notes] == ["Bb3", "B3", "F3", "A3"]
+
+
+def test_stepwise_torculus_porrectus_flexus_split_c_clef_and_pre_clef_skip():
+    sp = 16.0
+    lines = [70.0, 86.0, 102.0, 118.0]
+    staff = cvstaff.Staff(lines, 60, 540, sp, 2.0, n_lines=4)
+
+    # 1. 3-note stepwise torculus (1-row overlap merging all 3 heads into one 1.56*sp blob) -> 3 heads (low, high, low)
+    tm = np.zeros((19, 25), dtype=bool)
+    tm[9:18, 0:8] = True    # left lower head
+    tm[0:10, 8:17] = True   # middle upper head (1-row overlap at row 9)
+    tm[9:18, 17:25] = True  # right lower head
+    torc_c = cvsym.Comp(1, 120, 90, 145, 109, int(tm.sum()), tm)
+    torc_h = cvchant.find_chant_heads(torc_c, sp)
+    assert len(torc_h) == 3
+    assert torc_h[0][0].cy > torc_h[1][0].cy and torc_h[2][0].cy > torc_h[1][0].cy
+
+    # 2. 4-note porrectus flexus (thick descending ribbon on left + 2-note clivis on right) -> 4 heads (H, L, H, L)
+    pfm = np.zeros((32, 48), dtype=bool)
+    for x in range(28):
+        y0 = int(round(4 + 0.55 * x))
+        pfm[y0 : y0 + 7, x] = True
+    pfm[10:26, 28:30] = True     # ascending connector
+    pfm[8:16, 30:39] = True      # 3rd note (upper-left of clivis)
+    pfm[16:24, 39:48] = True     # 4th note (lower-right of clivis)
+    pf_c = cvsym.Comp(2, 200, 74, 248, 106, int(pfm.sum()), pfm)
+    pf_h = cvchant.find_chant_heads(pf_c, sp)
+    assert len(pf_h) == 4
+    assert pf_h[0][0].cy < pf_h[1][0].cy and pf_h[2][0].cy < pf_h[1][0].cy and pf_h[2][0].cy < pf_h[3][0].cy
+
+    # 3. Vintage split C-clef (two solid 0.70*sp halves separated by a 0.25*sp staff-line gap) +
+    #    left-margin mode numeral before the clef must NOT become a note.
+    mode_num = cvsym.Comp(3, 35, 70, 44, 79, 81, np.ones((9, 9), dtype=bool))  # x1=44 < staff.x0=60
+    c_top = cvsym.Comp(4, 62, 57, 72, 68, 110, np.ones((11, 10), dtype=bool))  # pos ~ 7
+    c_bot = cvsym.Comp(5, 62, 72, 72, 83, 110, np.ones((11, 10), dtype=bool))  # pos ~ 5 (gap=4=0.25*sp -> c4!)
+    p1 = cvsym.Comp(6, 120, 66, 129, 75, 81, np.ones((9, 9), dtype=bool))      # C4
+    sr = cvchant.analyze_chant_staff(staff, [mode_num, c_top, c_bot, p1], [], 1, 0)
+    assert sr.clef == "c4" and sr.clef_confirmed is True
+    notes = [it for it in sr.items if it.kind == "note"]
+    assert len(notes) == 1 and notes[0].pos == 6
