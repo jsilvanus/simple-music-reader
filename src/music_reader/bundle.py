@@ -22,7 +22,10 @@ def write_bundle(result: RecognitionResult, doc: Document, directory: str | Path
                  crop_dpi: float | None = 300) -> dict:
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
-    for fmt, name in (("abc", "melody.abc"), ("musicxml", "melody.musicxml"), ("json", "score.json"), ("melody", "melody.json")):
+    formats = [("abc", "melody.abc"), ("musicxml", "melody.musicxml"), ("json", "score.json"), ("melody", "melody.json")]
+    if result.score.notation == "chant":
+        formats.append(("gabc", "melody.gabc"))
+    for fmt, name in formats:
         (d / name).write_text(export(result.score, fmt, title=title), encoding="utf-8")
     crops = write_crops(result, doc, d / "crops", dpi=crop_dpi)
     score = result.score
