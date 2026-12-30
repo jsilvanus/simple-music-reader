@@ -11,6 +11,7 @@ from .backends import BACKENDS, RecognitionOptions, get_backend
 from .crops import write_crops
 from .debug import write_debug
 from .export import EXPORTERS, EXTENSIONS, export
+from .export.midi import export_midi_bytes
 from .pdfinput import Document
 
 
@@ -33,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ui", action="store_true", help="launch the local PDF-drop and correction web UI")
     p.add_argument("--port", type=int, default=8765, help="port for --ui (default: 8765)")
     p.add_argument("-o", "--output", help="output file (default: standard output)")
-    p.add_argument("-f", "--format", default=None, choices=sorted(EXPORTERS), help="output format (default: abc, or from --output extension)")
+    p.add_argument("-f", "--format", default=None, choices=sorted(list(EXPORTERS) + ["midi"]), help="output format (default: abc, or from --output extension)")
     p.add_argument("--debug", metavar="DIR", help="write annotated page images, debug.pdf and diagnostics.txt to DIR")
     p.add_argument("--crops", metavar="DIR", help="write one image per detected system (notation as printed) and crops.json to DIR")
     p.add_argument("--crop-dpi", type=float, help="resolution of the system crops (re-renders vector PDFs)")
@@ -71,7 +72,10 @@ def main(argv: list[str] | None = None) -> int:
     fmt = args.format
     if fmt is None and args.output:
         ext = Path(args.output).suffix.lstrip(".").lower()
-        fmt = next((n for n, e in EXTENSIONS.items() if e == ext), None)
+        if ext in ("mid", "midi"):
+            fmt = "midi"
+        else:
+            fmt = next((n for n, e in EXTENSIONS.items() if e == ext), None)
     fmt = fmt or "abc"
     doc = Document(args.input[0] if len(args.input) == 1 else args.input)
     lyrics_text = Path(args.lyrics).read_text(encoding="utf-8") if args.lyrics else None
@@ -80,12 +84,20 @@ def main(argv: list[str] | None = None) -> int:
                               lyrics_text=lyrics_text, lyrics_verse=args.verse, lyrics_mode=args.lyrics_mode,
                               camera=args.camera, notation=args.notation)
     result = get_backend(args.backend).recognize(doc, opts)
-    text = export(result.score, fmt, title=opts.title)
-    if args.output:
-        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.output).write_text(text, encoding="utf-8")
+    if fmt == "midi":
+        midi_data = export_midi_bytes(result.score, title=opts.title)
+        if args.output:
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.output).write_bytes(midi_data)
+        else:
+            sys.stdout.buffer.write(midi_data)
     else:
-        sys.stdout.write(text)
+        text = export(result.score, fmt, title=opts.title)
+        if args.output:
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.output).write_text(text, encoding="utf-8")
+        else:
+            sys.stdout.write(text)
     if args.debug:
         write_debug(result, args.debug)
     if args.crops:

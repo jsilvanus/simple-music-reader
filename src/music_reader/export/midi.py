@@ -1,0 +1,214 @@
+"""Pure-Python Standard MIDI File (Format 1) exporter and millisecond timemap generator.
+
+Zero external dependencies: writes multi-track MIDI with one dedicated MIDI channel per
+SATB voice (skipping GM percussion channel 10), merges tied notes smoothly, supports
+voice solo/mute subsets, and emits a millisecond timemap keyed by deterministic MusicXML
+note IDs (``v{vi}-m{mi}-e{ei}``) for live score highlighting and tap-to-seek playback.
+"""
+from __future__ import annotations
+
+import struct
+from collections.abc import Sequence
+from fractions import Fraction
+from typing import Any
+
+from ..ir import Event, Score, Voice
+
+PPQN = 480  # ticks per quarter note
+
+
+def _vlq(value: int) -> bytes:
+    """Encode a non-negative integer as a MIDI variable-length quantity."""
+    value = max(0, int(value))
+    out = [value & 0x7F]
+    value >>= 7
+    while value:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    return bytes(reversed(out))
+
+
+def _midi_channel_zero_based(voice_idx: int) -> int:
+    """0-based MIDI channel (0..15), skipping GM percussion channel 9 (1-based ch 10)."""
+    ch = voice_idx % 15
+    return ch + 1 if ch >= 9 else ch
+
+
+def _meta_event(meta_type: int, payload: bytes) -> bytes:
+    return bytes([0xFF, meta_type]) + _vlq(len(payload)) + payload
+
+
+def _wrap_track(events: list[tuple[int, int, bytes]]) -> bytes:
+    """Sort ``(tick, order, raw_bytes)`` and pack into an ``MTrk`` chunk."""
+    events.sort(key=lambda x: (x[0], x[1]))
+    body = bytearray()
+    prev_tick = 0
+    for tick, _order, raw in events:
+        body.extend(_vlq(tick - prev_tick))
+        body.extend(raw)
+        prev_tick = tick
+    body.extend(_vlq(0))
+    body.extend(_meta_event(0x2F, b""))  # End of Track
+    return b"MTrk" + struct.pack(">I", len(body)) + bytes(body)
+
+
+def _iter_voice_events_with_ids(voice: Voice, voice_idx: int) -> list[tuple[str, Event]]:
+    out: list[tuple[str, Event]] = []
+    for mi, measure in enumerate(voice.measures):
+        for ei, ev in enumerate(measure.events):
+            out.append((f"v{voice_idx}-m{mi}-e{ei}", ev))
+    return out
+
+
+def export_midi_timemap(
+    score: Score,
+    *,
+    tempo_bpm: float = 100.0,
+    voices: Sequence[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Compute exact millisecond playback timestamps per deterministic note ID.
+
+    Parameters
+    ----------
+    score:
+        Recognized ``Score`` IR.
+    tempo_bpm:
+        Quarter-note tempo in beats per minute (default ``100.0``).
+    voices:
+        Optional subset of 0-based voice indices to include (``None`` = all voices).
+    """
+    if tempo_bpm <= 0:
+        raise ValueError("tempo_bpm must be positive")
+    ms_per_whole = (4.0 * 60_000.0) / float(tempo_bpm)
+    selected = set(voices) if voices is not None else None
+    entries: list[dict[str, Any]] = []
+
+    for vi, voice in enumerate(score.voices):
+        if selected is not None and vi not in selected:
+            continue
+        ch = _midi_channel_zero_based(vi)
+        cur = Fraction(0)
+        for eid, ev in _iter_voice_events_with_ids(voice, vi):
+            start_ms = float(cur) * ms_per_whole
+            end_ms = float(cur + ev.duration) * ms_per_whole
+            entries.append(
+                {
+                    "id": eid,
+                    "voice": vi,
+                    "channel": ch,
+                    "kind": ev.kind,
+                    "midi": ev.pitch.midi if ev.pitch is not None else None,
+                    "start_ms": round(start_ms, 2),
+                    "end_ms": round(end_ms, 2),
+                    "tie_start": ev.tie_start,
+                    "tie_stop": ev.tie_stop,
+                }
+            )
+            cur += ev.duration
+    entries.sort(key=lambda x: (x["start_ms"], x["voice"]))
+    return entries
+
+
+def export_midi_bytes(
+    score: Score,
+    *,
+    tempo_bpm: float = 100.0,
+    program: int = 52,
+    velocity: int = 84,
+    voices: Sequence[int] | None = None,
+    title: str | None = None,
+) -> bytes:
+    """Export ``score`` to Standard MIDI File (Format 1) bytes with one channel per voice.
+
+    Parameters
+    ----------
+    score:
+        Recognized ``Score`` IR.
+    tempo_bpm:
+        Quarter-note tempo in BPM (default ``100.0``).
+    program:
+        0-based General MIDI program number (default ``52`` = Choir Aahs; ``0`` = Piano).
+    velocity:
+        Note-on velocity 1..127 (default ``84``).
+    voices:
+        Optional subset of 0-based voice indices to include (``None`` = all voices).
+    title:
+        Optional track name for the conductor track.
+    """
+    if tempo_bpm <= 0:
+        raise ValueError("tempo_bpm must be positive")
+    prog = max(0, min(127, int(program)))
+    vel = max(1, min(127, int(velocity)))
+    us_per_quarter = max(1, int(round(60_000_000.0 / float(tempo_bpm))))
+
+    # Track 0: tempo, time signature, key signature, title
+    conductor: list[tuple[int, int, bytes]] = []
+    track_title = (title or score.metadata.get("title") or "Untitled").encode("utf-8", errors="ignore")
+    conductor.append((0, 0, _meta_event(0x03, track_title)))
+    conductor.append((0, 1, _meta_event(0x51, us_per_quarter.to_bytes(3, "big"))))
+    if score.meter is not None:
+        denom_pow = 0
+        d = score.meter.denominator
+        while d > 1 and d % 2 == 0:
+            d //= 2
+            denom_pow += 1
+        ts_payload = bytes([score.meter.numerator & 0xFF, denom_pow & 0xFF, 24, 8])
+        conductor.append((0, 2, _meta_event(0x58, ts_payload)))
+    sf = score.key.fifths & 0xFF
+    mi = 1 if score.key.mode == "minor" else 0
+    conductor.append((0, 3, _meta_event(0x59, bytes([sf, mi]))))
+
+    tracks: list[bytes] = [_wrap_track(conductor)]
+    selected = set(voices) if voices is not None else None
+
+    for vi, voice in enumerate(score.voices):
+        if selected is not None and vi not in selected:
+            continue
+        ch = _midi_channel_zero_based(vi)
+        vname = (voice.label or f"Voice {vi + 1}").encode("utf-8", errors="ignore")
+        trk_evs: list[tuple[int, int, bytes]] = [
+            (0, 0, _meta_event(0x03, vname)),
+            (0, 1, bytes([0xC0 | ch, prog])),
+        ]
+
+        cur_whole = Fraction(0)
+        # Hold open note across tie chains: (pitch_midi, start_tick)
+        held_midi: int | None = None
+        for _eid, ev in _iter_voice_events_with_ids(voice, vi):
+            t0 = int(round(float(cur_whole * 4 * PPQN)))
+            t1 = int(round(float((cur_whole + ev.duration) * 4 * PPQN)))
+            cur_whole += ev.duration
+
+            if ev.kind == "rest" or ev.pitch is None:
+                if held_midi is not None:
+                    trk_evs.append((t0, 2, bytes([0x80 | ch, held_midi, 0])))
+                    held_midi = None
+                continue
+
+            pmidi = max(0, min(127, ev.pitch.midi))
+            if ev.tie_stop and held_midi == pmidi:
+                # Continuing a tied note; close only if not also tie_start
+                if not ev.tie_start:
+                    trk_evs.append((t1, 2, bytes([0x80 | ch, pmidi, 0])))
+                    held_midi = None
+                continue
+
+            if held_midi is not None:
+                trk_evs.append((t0, 2, bytes([0x80 | ch, held_midi, 0])))
+                held_midi = None
+
+            trk_evs.append((t0, 3, bytes([0x90 | ch, pmidi, vel])))
+            if ev.tie_start:
+                held_midi = pmidi
+            else:
+                # Slight 1-tick gap if consecutive identical pitch would collide at same tick
+                trk_evs.append((max(t0 + 1, t1), 2, bytes([0x80 | ch, pmidi, 0])))
+
+        if held_midi is not None:
+            t_end = int(round(float(cur_whole * 4 * PPQN)))
+            trk_evs.append((t_end, 2, bytes([0x80 | ch, held_midi, 0])))
+
+        tracks.append(_wrap_track(trk_evs))
+
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, len(tracks), PPQN)
+    return header + b"".join(tracks)

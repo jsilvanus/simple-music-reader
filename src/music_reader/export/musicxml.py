@@ -37,7 +37,13 @@ def _write_clef(at: ET.Element, active_clef: str) -> None:
         ET.SubElement(clef, "line").text = "2"
 
 
-def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
+def _midi_channel(voice_idx: int) -> int:
+    """1-based MIDI channel (1..16), skipping GM percussion channel 10."""
+    ch = (voice_idx % 15) + 1
+    return ch + 1 if ch >= 10 else ch
+
+
+def _write_part(root: ET.Element, part_id: str, voice_idx: int, voice, score: Score) -> None:
     part = ET.SubElement(root, "part", id=part_id)
     meter = score.meter
     measures = voice.measures if voice else []
@@ -89,9 +95,10 @@ def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
             ET.SubElement(dt, "segno")
             ET.SubElement(dr, "sound", segno="segno")
         run = 0  # events of the open tuplet still to come
-        for e in m.events:
-            for g in e.graces:  # a grace note has no duration; MusicXML wants it in front of the note it leans on
-                gn = ET.SubElement(me, "note")
+        for e_idx, e in enumerate(m.events):
+            base_id = f"v{voice_idx}-m{idx}-e{e_idx}"
+            for g_idx, g in enumerate(e.graces):  # a grace note has no duration; MusicXML wants it in front of the note it leans on
+                gn = ET.SubElement(me, "note", id=f"{base_id}-g{g_idx}")
                 ET.SubElement(gn, "grace", slash="yes")
                 gp = ET.SubElement(gn, "pitch")
                 ET.SubElement(gp, "step").text = g.step
@@ -99,7 +106,7 @@ def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
                     ET.SubElement(gp, "alter").text = str(g.alter)
                 ET.SubElement(gp, "octave").text = str(g.octave)
                 ET.SubElement(gn, "type").text = "eighth"
-            n = ET.SubElement(me, "note")
+            n = ET.SubElement(me, "note", id=base_id)
             if e.kind == "rest":
                 ET.SubElement(n, "rest")
             else:
@@ -176,19 +183,29 @@ def _write_part(root: ET.Element, part_id: str, voice, score: Score) -> None:
                 ET.SubElement(bl, "repeat", direction="backward")
 
 
-def export_musicxml(score: Score, title: str | None = None) -> str:
+def export_musicxml(score: Score, title: str | None = None, midi_program: int = 53) -> str:
     root = ET.Element("score-partwise", version="4.0")
     work = ET.SubElement(root, "work")
     ET.SubElement(work, "work-title").text = title or score.metadata.get("title") or "Untitled"
     plist = ET.SubElement(root, "part-list")
     voices = score.voices if len(score.voices) > 1 else [score.melody]
-    for idx, voice in enumerate(voices, start=1):
-        pid = f"P{idx}"
+    for v_idx, voice in enumerate(voices):
+        pid = f"P{v_idx + 1}"
+        iid = f"{pid}-I1"
         sp = ET.SubElement(plist, "score-part", id=pid)
-        pname = (voice.label if (len(score.voices) > 1 and voice and voice.label) else ("Melody" if len(voices) == 1 else f"Voice {idx}"))
+        pname = (
+            voice.label
+            if (len(score.voices) > 1 and voice and voice.label)
+            else ("Melody" if len(voices) == 1 else f"Voice {v_idx + 1}")
+        )
         ET.SubElement(sp, "part-name").text = pname
-    for idx, voice in enumerate(voices, start=1):
-        _write_part(root, f"P{idx}", voice, score)
+        si = ET.SubElement(sp, "score-instrument", id=iid)
+        ET.SubElement(si, "instrument-name").text = pname
+        mi = ET.SubElement(sp, "midi-instrument", id=iid)
+        ET.SubElement(mi, "midi-channel").text = str(_midi_channel(v_idx))
+        ET.SubElement(mi, "midi-program").text = str(midi_program)
+    for v_idx, voice in enumerate(voices):
+        _write_part(root, f"P{v_idx + 1}", v_idx, voice, score)
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
