@@ -7,6 +7,8 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import fi.simplemusicreader.app.bridge.OmrBridge
+import fi.simplemusicreader.app.data.RecentScoreMeta
+import fi.simplemusicreader.app.data.RecentScoreStore
 import fi.simplemusicreader.app.input.PdfPageRenderer
 import fi.simplemusicreader.app.model.ExportFormat
 import fi.simplemusicreader.app.model.LyricsMode
@@ -25,13 +27,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 sealed interface WebViewCommand {
     data class LoadScore(val rawJson: String) : WebViewCommand
     data class UpdateScore(val rawJson: String) : WebViewCommand
+    data class SetTheme(val isDark: Boolean) : WebViewCommand
 }
 
 data class ScoreUiState(
+    val showHome: Boolean = true,
+    val activeRecentId: String? = null,
+    val recents: List<RecentScoreMeta> = emptyList(),
+    val recentThumbnails: Map<String, Bitmap> = emptyMap(),
     val preset: RecognitionPreset = RecognitionPreset.AUTO,
     val lyricsMode: LyricsMode = LyricsMode.AUTO,
     val cameraMode: Boolean = false,
@@ -53,6 +61,7 @@ data class ScoreUiState(
 
 class ScoreViewModel(application: Application) : AndroidViewModel(application) {
     private val omrBridge = OmrBridge(application)
+    private val recentStore = RecentScoreStore(application)
 
     private val _uiState = MutableStateFlow(
         ScoreUiState(
@@ -64,11 +73,174 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
     private val _webCommands = MutableSharedFlow<WebViewCommand>(extraBufferCapacity = 8)
     val webCommands: SharedFlow<WebViewCommand> = _webCommands.asSharedFlow()
 
+    init {
+        refreshRecents()
+    }
+
     private fun checkWebAssetsPresent(app: Application): Boolean {
         return try {
             app.assets.list("web")?.contains("index.html") == true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun refreshRecents() {
+        viewModelScope.launch {
+            val (metas, thumbs) = withContext(Dispatchers.IO) {
+                val list = recentStore.listRecents()
+                val thumbMap = LinkedHashMap<String, Bitmap>(list.size)
+                for (m in list) {
+                    recentStore.loadThumbnail(m.id)?.let { thumbMap[m.id] = it }
+                }
+                list to thumbMap
+            }
+            _uiState.update { it.copy(recents = metas, recentThumbnails = thumbs) }
+        }
+    }
+
+    fun navigateHome() {
+        _uiState.update { it.copy(showHome = true) }
+    }
+
+    fun resumeActiveScore() {
+        val state = _uiState.value
+        if (state.score != null || state.sourceBitmaps.isNotEmpty()) {
+            _uiState.update { it.copy(showHome = false) }
+        }
+    }
+
+    fun openRecent(id: String) {
+        if (_uiState.value.isProcessing) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    showHome = false,
+                    isProcessing = true,
+                    processingMessage = "Restoring saved score\u2026",
+                    errorMessage = null,
+                )
+            }
+            try {
+                val loaded = withContext(Dispatchers.IO) { recentStore.loadFull(id) }
+                if (loaded == null) {
+                    _uiState.update {
+                        it.copy(
+                            showHome = true,
+                            isProcessing = false,
+                            processingMessage = "",
+                            errorMessage = "Saved score files could not be read.",
+                        )
+                    }
+                    refreshRecents()
+                    return@launch
+                }
+
+                val bitmaps = withContext(Dispatchers.IO) {
+                    PdfPageRenderer.decodePngBytesList(loaded.pagesPng)
+                }
+                val overlays = withContext(Dispatchers.IO) {
+                    PdfPageRenderer.decodeBase64Bitmaps(loaded.overlayPngsB64)
+                }
+                val restoredJson = withContext(Dispatchers.IO) {
+                    if (loaded.irJson.isNotBlank()) {
+                        runCatching { omrBridge.loadIrJson(loaded.irJson) }
+                            .getOrElse { loaded.payloadJson }
+                    } else {
+                        loaded.payloadJson
+                    }
+                }
+                val parsed = withContext(Dispatchers.Default) {
+                    ScorePayloadParser.parse(restoredJson)
+                }
+
+                _uiState.update {
+                    it.copy(
+                        showHome = false,
+                        activeRecentId = loaded.meta.id,
+                        preset = loaded.meta.preset,
+                        lyricsMode = loaded.meta.lyricsMode,
+                        cameraMode = loaded.meta.cameraMode,
+                        isProcessing = false,
+                        processingMessage = "",
+                        sourceTitle = parsed.title,
+                        sourcePagesPng = loaded.pagesPng,
+                        sourceBitmaps = bitmaps,
+                        overlayBitmaps = overlays,
+                        currentPageIndex = 0,
+                        showOverlay = false,
+                        score = parsed,
+                        selectedEventId = null,
+                        highlightedBbox = null,
+                    )
+                }
+
+                if (_uiState.value.webViewReady) {
+                    _webCommands.tryEmit(WebViewCommand.LoadScore(parsed.rawJson))
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        showHome = true,
+                        isProcessing = false,
+                        processingMessage = "",
+                        errorMessage = t.message ?: "Unable to open saved score.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun renameRecent(id: String, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { recentStore.rename(id, trimmed) }
+            if (updated == null) return@launch
+
+            val current = _uiState.value
+            if (current.activeRecentId == id && current.score != null) {
+                val updatedPayload = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val op = JSONObject()
+                            .put("op", "set_title")
+                            .put("title", trimmed)
+                            .toString()
+                        omrBridge.applyEditJson(op)
+                    }.getOrNull()
+                }
+                if (updatedPayload != null) {
+                    val parsed = withContext(Dispatchers.Default) {
+                        ScorePayloadParser.parse(updatedPayload, previous = current.score)
+                    }
+                    _uiState.update { it.copy(sourceTitle = trimmed, score = parsed) }
+                    if (_uiState.value.webViewReady) {
+                        _webCommands.tryEmit(WebViewCommand.UpdateScore(parsed.rawJson))
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            sourceTitle = trimmed,
+                            score = it.score?.copy(title = trimmed),
+                        )
+                    }
+                }
+            }
+            refreshRecents()
+        }
+    }
+
+    fun deleteRecent(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { recentStore.delete(id) }
+            _uiState.update { state ->
+                if (state.activeRecentId == id) {
+                    state.copy(activeRecentId = null)
+                } else {
+                    state
+                }
+            }
+            refreshRecents()
         }
     }
 
@@ -82,8 +254,10 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
+                    showHome = false,
+                    activeRecentId = null,
                     isProcessing = true,
-                    processingMessage = "Loading pages…",
+                    processingMessage = "Loading pages\u2026",
                     errorMessage = null,
                     cameraMode = fromCamera,
                 )
@@ -104,6 +278,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isProcessing = false,
+                            processingMessage = "",
                             errorMessage = "Could not decode any pages from the selected file(s).",
                         )
                     }
@@ -137,6 +312,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
+                        processingMessage = "",
                         errorMessage = t.message ?: "Failed to load input file.",
                     )
                 }
@@ -153,8 +329,10 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
+                    showHome = false,
+                    activeRecentId = null,
                     isProcessing = true,
-                    processingMessage = "Preparing clipboard image…",
+                    processingMessage = "Preparing clipboard image\u2026",
                     errorMessage = null,
                     cameraMode = fromCamera,
                 )
@@ -180,6 +358,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
+                        processingMessage = "",
                         errorMessage = t.message ?: "Failed to process clipboard image.",
                     )
                 }
@@ -191,7 +370,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value
         if (current.preset == preset) return
         _uiState.update { it.copy(preset = preset) }
-        if (current.sourcePagesPng.isNotEmpty() && !current.isProcessing) {
+        if (!current.showHome && current.sourcePagesPng.isNotEmpty() && !current.isProcessing) {
             viewModelScope.launch {
                 runRecognition(current.sourcePagesPng, current.cameraMode, current.sourceTitle)
             }
@@ -202,7 +381,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value
         if (current.lyricsMode == mode) return
         _uiState.update { it.copy(lyricsMode = mode) }
-        if (current.sourcePagesPng.isNotEmpty() && !current.isProcessing) {
+        if (!current.showHome && current.sourcePagesPng.isNotEmpty() && !current.isProcessing) {
             viewModelScope.launch {
                 runRecognition(current.sourcePagesPng, current.cameraMode, current.sourceTitle)
             }
@@ -213,7 +392,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value
         if (current.cameraMode == enabled) return
         _uiState.update { it.copy(cameraMode = enabled) }
-        if (current.sourcePagesPng.isNotEmpty() && !current.isProcessing) {
+        if (!current.showHome && current.sourcePagesPng.isNotEmpty() && !current.isProcessing) {
             viewModelScope.launch {
                 runRecognition(current.sourcePagesPng, enabled, current.sourceTitle)
             }
@@ -237,7 +416,7 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isProcessing = true,
-                processingMessage = "Recognizing ${pages.size} page(s) (${snapshot.preset.label})…",
+                processingMessage = "Recognizing ${pages.size} page(s) (${snapshot.preset.label}) + ML Kit OCR\u2026",
                 errorMessage = null,
             )
         }
@@ -258,17 +437,47 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
             val overlays = withContext(Dispatchers.IO) {
                 PdfPageRenderer.decodeBase64Bitmaps(parsed.overlayPngsB64)
             }
+            val irJson = withContext(Dispatchers.IO) {
+                runCatching { omrBridge.exportIrJson() }.getOrDefault("")
+            }
+            val savedMeta = withContext(Dispatchers.IO) {
+                val existingId = snapshot.activeRecentId
+                if (existingId != null) {
+                    recentStore.updateRecognized(
+                        id = existingId,
+                        title = title,
+                        preset = snapshot.preset,
+                        lyricsMode = snapshot.lyricsMode,
+                        cameraMode = camera,
+                        pagesPng = pages,
+                        payload = parsed,
+                        irJson = irJson,
+                    )
+                } else {
+                    recentStore.saveNew(
+                        title = title,
+                        preset = snapshot.preset,
+                        lyricsMode = snapshot.lyricsMode,
+                        cameraMode = camera,
+                        pagesPng = pages,
+                        payload = parsed,
+                        irJson = irJson,
+                    )
+                }
+            }
 
             _uiState.update {
                 it.copy(
                     isProcessing = false,
                     processingMessage = "",
+                    activeRecentId = savedMeta.id,
                     score = parsed,
                     overlayBitmaps = overlays,
                     selectedEventId = null,
                     highlightedBbox = null,
                 )
             }
+            refreshRecents()
 
             if (_uiState.value.webViewReady) {
                 _webCommands.tryEmit(WebViewCommand.LoadScore(parsed.rawJson))
@@ -301,6 +510,10 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onWebViewDisposed() {
+        _uiState.update { it.copy(webViewReady = false) }
+    }
+
     fun onNoteSelectedFromWeb(eventId: String, bboxJson: String) {
         val currentScore = _uiState.value.score
         val bbox = ScorePayloadParser.parseBboxFromWeb(
@@ -328,8 +541,27 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                 val parsed = withContext(Dispatchers.Default) {
                     ScorePayloadParser.parse(updatedJson, previous = _uiState.value.score)
                 }
-                _uiState.update { it.copy(score = parsed) }
+                _uiState.update { state ->
+                    val selId = state.selectedEventId
+                    val stillExists = selId != null && parsed.events.containsKey(selId)
+                    state.copy(
+                        score = parsed,
+                        selectedEventId = if (stillExists) selId else null,
+                        highlightedBbox = if (stillExists) parsed.events[selId]?.bbox else null,
+                    )
+                }
                 _webCommands.tryEmit(WebViewCommand.UpdateScore(parsed.rawJson))
+
+                val activeId = _uiState.value.activeRecentId
+                if (activeId != null) {
+                    withContext(Dispatchers.IO) {
+                        val irJson = runCatching { omrBridge.exportIrJson() }.getOrDefault("")
+                        if (irJson.isNotBlank()) {
+                            recentStore.updateAfterEdit(activeId, parsed, irJson)
+                        }
+                    }
+                    refreshRecents()
+                }
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(errorMessage = "Edit failed: ${t.message ?: "unknown error"}")

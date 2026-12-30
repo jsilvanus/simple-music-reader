@@ -57,6 +57,12 @@ data class NoteBbox(
     val y1: Float,
 )
 
+data class PageDimensions(
+    val number: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+)
+
 data class EventSourceInfo(
     val eventId: String,
     val page: Int,
@@ -75,6 +81,7 @@ data class ScorePayload(
     val gabc: String,
     val midiB64: String,
     val overlayPngsB64: List<String>,
+    val pages: List<PageDimensions>,
     val events: Map<String, EventSourceInfo>,
     val diagnosticsSummary: List<Pair<String, String>>,
     val diagnosticsPretty: String,
@@ -116,32 +123,32 @@ object ScorePayloadParser {
             previous?.overlayPngsB64.orEmpty()
         }
 
+        val pageDims = if (obj.has("pages")) {
+            val arr = obj.optJSONArray("pages")
+            buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val pObj = arr.optJSONObject(i) ?: continue
+                        val num = pObj.optInt("number", i + 1)
+                        val w = pObj.optInt("width_px", 0)
+                        val h = pObj.optInt("height_px", 0)
+                        if (w > 0 && h > 0) {
+                            add(PageDimensions(number = num, widthPx = w, heightPx = h))
+                        }
+                    }
+                }
+            }
+        } else {
+            previous?.pages.orEmpty()
+        }
+
         val eventsMap = if (obj.has("events")) {
             parseEvents(obj.optJSONObject("events"))
         } else {
             previous?.events.orEmpty()
         }
 
-        val diagObj = obj.optJSONObject("diagnostics")
-        val (diagSummary, diagPretty) = if (diagObj != null) {
-            val summary = buildList {
-                val keys = diagObj.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val value = diagObj.opt(key)
-                    val formatted = when (value) {
-                        is JSONArray -> "${value.length()} item(s)"
-                        is JSONObject -> "${value.length()} field(s)"
-                        null, JSONObject.NULL -> "—"
-                        else -> value.toString()
-                    }
-                    add(key to formatted)
-                }
-            }
-            summary to diagObj.toString(2)
-        } else {
-            (previous?.diagnosticsSummary ?: emptyList()) to (previous?.diagnosticsPretty ?: "{}")
-        }
+        val (diagSummary, diagPretty) = parseDiagnostics(obj, previous)
 
         return ScorePayload(
             rawJson = rawJson,
@@ -153,10 +160,56 @@ object ScorePayloadParser {
             gabc = gabc,
             midiB64 = midiB64,
             overlayPngsB64 = overlays,
+            pages = pageDims,
             events = eventsMap,
             diagnosticsSummary = diagSummary,
             diagnosticsPretty = diagPretty,
         )
+    }
+
+    private fun parseDiagnostics(
+        obj: JSONObject,
+        previous: ScorePayload?,
+    ): Pair<List<Pair<String, String>>, String> {
+        val rawDiag = obj.opt("diagnostics")
+        return when (rawDiag) {
+            is JSONArray -> {
+                val summary = buildList {
+                    for (i in 0 until rawDiag.length()) {
+                        val item = rawDiag.optJSONObject(i) ?: continue
+                        val sev = item.optString("severity", "info").uppercase()
+                        val code = item.optString("code", "DIAG")
+                        val msg = item.optString("message", "")
+                        val measureIdx = if (item.isNull("measure")) null else item.optInt("measure", -1)
+                        val key = if (measureIdx != null && measureIdx >= 0) {
+                            "$sev \u2022 $code (m.${measureIdx + 1})"
+                        } else {
+                            "$sev \u2022 $code"
+                        }
+                        add(key to msg)
+                    }
+                }
+                summary to rawDiag.toString(2)
+            }
+            is JSONObject -> {
+                val summary = buildList {
+                    val keys = rawDiag.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val value = rawDiag.opt(key)
+                        val formatted = when (value) {
+                            is JSONArray -> "${value.length()} item(s)"
+                            is JSONObject -> "${value.length()} field(s)"
+                            null, JSONObject.NULL -> "\u2014"
+                            else -> value.toString()
+                        }
+                        add(key to formatted)
+                    }
+                }
+                summary to rawDiag.toString(2)
+            }
+            else -> (previous?.diagnosticsSummary ?: emptyList()) to (previous?.diagnosticsPretty ?: "[]")
+        }
     }
 
     private fun parseEvents(eventsObj: JSONObject?): Map<String, EventSourceInfo> {
@@ -167,14 +220,19 @@ object ScorePayloadParser {
             val eventId = keys.next()
             val evObj = eventsObj.optJSONObject(eventId) ?: continue
             val srcObj = evObj.optJSONObject("source")
-            val page = srcObj?.optInt("page", 0) ?: 0
+            // Python Source.page is 1-based; convert to 0-based Android page index.
+            val pageIndex = if (srcObj != null && !srcObj.isNull("page")) {
+                (srcObj.optInt("page", 1) - 1).coerceAtLeast(0)
+            } else {
+                0
+            }
             val bboxArr = srcObj?.optJSONArray("bbox")
-            val bbox = parseBboxArray(bboxArr, page)
+            val bbox = parseBboxArray(bboxArr, pageIndex)
             val kind = evObj.optString("kind", "").ifBlank { null }
             val pitch = evObj.optString("pitch", "").ifBlank { null }
             result[eventId] = EventSourceInfo(
                 eventId = eventId,
-                page = page,
+                page = pageIndex,
                 bbox = bbox,
                 kind = kind,
                 pitch = pitch,
@@ -189,6 +247,7 @@ object ScorePayloadParser {
         events: Map<String, EventSourceInfo>,
     ): NoteBbox? {
         val fallback = events[eventId]?.bbox
+        val fallbackPage = events[eventId]?.page ?: fallback?.page ?: 0
         val trimmed = bboxJson.trim()
         if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") {
             return fallback
@@ -197,11 +256,15 @@ object ScorePayloadParser {
             when {
                 trimmed.startsWith("[") -> {
                     val arr = JSONArray(trimmed)
-                    parseBboxArray(arr, fallback?.page ?: 0) ?: fallback
+                    parseBboxArray(arr, fallbackPage) ?: fallback
                 }
                 trimmed.startsWith("{") -> {
                     val obj = JSONObject(trimmed)
-                    val page = obj.optInt("page", fallback?.page ?: 0)
+                    val page = if (obj.has("page") && !obj.isNull("page")) {
+                        (obj.optInt("page", 1) - 1).coerceAtLeast(0)
+                    } else {
+                        fallbackPage
+                    }
                     val arr = obj.optJSONArray("bbox")
                     parseBboxArray(arr, page) ?: fallback
                 }

@@ -10,32 +10,34 @@
   color-scheme: light dark;
   --target-size: 32px;
 
-  --bg-light: #f6f7f9;
-  --bg-dark: #101318;
+  --bg-light: #f5faf7;
+  --bg-dark: #0b1510;
   --surface-light: #ffffff;
-  --surface-dark: #181d25;
-  --surface-alt-light: #eef1f5;
-  --surface-alt-dark: #212834;
-  --border-light: #d5dce4;
-  --border-dark: #2f3846;
-  --text-light: #161b22;
-  --text-dark: #eef2f7;
-  --muted-light: #5a6472;
-  --muted-dark: #97a3b3;
-  --accent-light: #1a5fb4;
-  --accent-dark: #6cb2ff;
+  --surface-dark: #111e17;
+  --surface-alt-light: #e4efe8;
+  --surface-alt-dark: #192b21;
+  --border-light: #bdd1c4;
+  --border-dark: #2f4a3a;
+  --text-light: #0f1f16;
+  --text-dark: #ecfdf3;
+  --muted-light: #3f5648;
+  --muted-dark: #a7c4b3;
+  --accent-light: #166534;
+  --accent-dark: #86efac;
   --accent-fg-light: #ffffff;
-  --accent-fg-dark: #091829;
-  --play-light: #d9531e;
-  --play-dark: #ff8b57;
-  --select-light: #0f7b6c;
-  --select-dark: #3fe0c5;
-  --danger-light: #c01c28;
-  --danger-dark: #ff7b84;
+  --accent-fg-dark: #052e16;
+  --play-light: #15803d;
+  --play-dark: #4ade80;
+  --select-light: #0f766e;
+  --select-dark: #2dd4bf;
+  --solo-light: #b45309;
+  --solo-dark: #fbbf24;
+  --danger-light: #b91c1c;
+  --danger-dark: #fca5a5;
   --score-paper-light: #ffffff;
-  --score-paper-dark: #151921;
-  --score-ink-light: #14171c;
-  --score-ink-dark: #e8edf5;
+  --score-paper-dark: #111e17;
+  --score-ink-light: #0f1f16;
+  --score-ink-dark: #e7f6ed;
 
   --bg: var(--bg-light);
   --surface: var(--surface-light);
@@ -47,11 +49,12 @@
   --accent-fg: var(--accent-fg-light);
   --play: var(--play-light);
   --select: var(--select-light);
+  --solo: var(--solo-light);
   --danger: var(--danger-light);
   --score-paper: var(--score-paper-light);
   --score-ink: var(--score-ink-light);
-  --scrollbar-track: #e9edf2;
-  --scrollbar-thumb: #7b8796;
+  --scrollbar-track: #e4efe8;
+  --scrollbar-thumb: #6f947d;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -66,11 +69,12 @@
     --accent-fg: var(--accent-fg-dark);
     --play: var(--play-dark);
     --select: var(--select-dark);
+    --solo: var(--solo-dark);
     --danger: var(--danger-dark);
     --score-paper: var(--score-paper-dark);
     --score-ink: var(--score-ink-dark);
-    --scrollbar-track: #1b212b;
-    --scrollbar-thumb: #6f7c8e;
+    --scrollbar-track: #14241b;
+    --scrollbar-thumb: #4b785c;
   }
 }
 
@@ -86,11 +90,12 @@
   --accent-fg: var(--accent-fg-dark);
   --play: var(--play-dark);
   --select: var(--select-dark);
+  --solo: var(--solo-dark);
   --danger: var(--danger-dark);
   --score-paper: var(--score-paper-dark);
   --score-ink: var(--score-ink-dark);
-  --scrollbar-track: #1b212b;
-  --scrollbar-thumb: #6f7c8e;
+  --scrollbar-track: #14241b;
+  --scrollbar-thumb: #4b785c;
 }
 
 :root[data-theme="light"] {
@@ -109,11 +114,12 @@
     --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
     --play: light-dark(var(--play-light), var(--play-dark));
     --select: light-dark(var(--select-light), var(--select-dark));
+    --solo: light-dark(var(--solo-light), var(--solo-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
     --score-paper: light-dark(var(--score-paper-light), var(--score-paper-dark));
     --score-ink: light-dark(var(--score-ink-light), var(--score-ink-dark));
-    --scrollbar-track: light-dark(#e9edf2, #1b212b);
-    --scrollbar-thumb: light-dark(#7b8796, #6f7c8e);
+    --scrollbar-track: light-dark(#e4efe8, #14241b);
+    --scrollbar-thumb: light-dark(#6f947d, #4b785c);
   }
 }
 
@@ -320,7 +326,7 @@ input:focus-visible,
 }
 
 .voice-chip.is-solo {
-  box-shadow: 0 0 0 2px var(--play);
+  box-shadow: 0 0 0 2px var(--solo);
 }
 
 .voice-hint {
@@ -407,10 +413,18 @@ input:focus-visible,
   opacity: 0.24;
 }
 
+.svg-container .is-selected {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--select) 60%, transparent));
+}
+
 .svg-container .is-selected,
 .svg-container .is-selected * {
   fill: var(--select) !important;
   stroke: var(--select) !important;
+}
+
+.svg-container .is-playing {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--play) 75%, transparent));
 }
 
 .svg-container .is-playing,
@@ -518,8 +532,9 @@ input:focus-visible,
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--accent);
-  min-inline-size: 46px;
+  min-inline-size: 48px;
   font-size: 1rem;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .transport-btn {

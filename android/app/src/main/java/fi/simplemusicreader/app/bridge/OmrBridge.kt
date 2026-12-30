@@ -14,6 +14,7 @@ class OmrBridge(context: Context) {
     private val appContext = context.applicationContext
     private val ocrBridge = MlKitOcrBridge()
     private val initLock = Any()
+    private val sessionLock = Any()
 
     @Volatile
     private var cachedOcrCallback: PyObject? = null
@@ -61,7 +62,7 @@ class OmrBridge(context: Context) {
     fun recognizeImagesJson(
         imageBytesList: List<ByteArray>,
         options: RecognitionOptions,
-    ): String {
+    ): String = synchronized(sessionLock) {
         val py = ensurePython()
         val pyBytesArray = imageBytesList
             .map { py.builtins.callAttr("bytes", it) }
@@ -73,21 +74,35 @@ class OmrBridge(context: Context) {
             options.toJson(),
             ocrCallback(),
         )
-        return result.toString()
+        result.toString()
     }
 
-    fun applyEditJson(opJson: String): String {
+    fun applyEditJson(opJson: String): String = synchronized(sessionLock) {
         val result = mobileBridgeModule().callAttr("apply_edit_json", opJson)
-        return result.toString()
+        result.toString()
     }
 
-    fun exportText(fmt: String): String {
+    fun exportText(fmt: String): String = synchronized(sessionLock) {
         val result = mobileBridgeModule().callAttr("export_text", fmt)
-        return result.toString()
+        result.toString()
     }
 
-    fun exportMidiB64(voicesJson: String? = null, tempoBpm: Double = 100.0): String {
+    fun exportMidiB64(voicesJson: String? = null, tempoBpm: Double = 100.0): String = synchronized(sessionLock) {
         val result = mobileBridgeModule().callAttr("export_midi_b64", voicesJson, tempoBpm)
-        return result.toString()
+        result.toString()
+    }
+
+    fun exportIrJson(): String = synchronized(sessionLock) {
+        val result = mobileBridgeModule().callAttr("export_ir_json")
+        result.toString()
+    }
+
+    fun loadIrJson(irJson: String, tempoBpm: Double? = null): String = synchronized(sessionLock) {
+        val result = if (tempoBpm != null) {
+            mobileBridgeModule().callAttr("load_ir_json", irJson, tempoBpm)
+        } else {
+            mobileBridgeModule().callAttr("load_ir_json", irJson)
+        }
+        result.toString()
     }
 }

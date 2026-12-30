@@ -26,6 +26,15 @@ if (!configuredBuildDir.isNullOrBlank()) {
     layout.buildDirectory.set(file(configuredBuildDir))
 }
 
+val configuredAbis: List<String> = (
+    providers.gradleProperty("smr.abis").orNull
+        ?: localProps.getProperty("smr.abis")
+)?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?.takeIf { it.isNotEmpty() }
+    ?: listOf("arm64-v8a", "x86_64")
+
 android {
     namespace = "fi.simplemusicreader.app"
     compileSdk = 35
@@ -35,10 +44,10 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.1.0-alpha"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += configuredAbis
         }
     }
 

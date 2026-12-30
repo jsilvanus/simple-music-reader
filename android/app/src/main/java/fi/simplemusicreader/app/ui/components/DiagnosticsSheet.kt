@@ -7,10 +7,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -26,6 +32,22 @@ import androidx.compose.ui.unit.dp
 import fi.simplemusicreader.app.model.LyricsMode
 import fi.simplemusicreader.app.model.ScorePayload
 
+private data class LicenseEntry(
+    val name: String,
+    val license: String,
+    val role: String,
+)
+
+private val OPEN_SOURCE_LICENSES = listOf(
+    LicenseEntry("Verovio", "LGPL-3.0", "5-line music engraving"),
+    LicenseEntry("Exsurge", "MIT", "Gregorian chant square notation"),
+    LicenseEntry("SpessaSynth", "Apache-2.0", "Offline SF3 MIDI synthesizer"),
+    LicenseEntry("FluidR3_v3.1", "MIT", "Bundled SoundFont presets"),
+    LicenseEntry("Chaquopy", "MIT", "On-device Python runtime"),
+    LicenseEntry("OpenCV", "Apache-2.0", "Image & OMR vision pipeline"),
+    LicenseEntry("NumPy & Pillow", "BSD / HPND", "Array & image utilities"),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiagnosticsSheet(
@@ -33,8 +55,10 @@ fun DiagnosticsSheet(
     pageCount: Int,
     cameraMode: Boolean,
     lyricsMode: LyricsMode,
+    canRerun: Boolean,
     onToggleCameraMode: (Boolean) -> Unit,
     onSelectLyricsMode: (LyricsMode) -> Unit,
+    onRerunRecognition: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -44,15 +68,41 @@ fun DiagnosticsSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
-            Text(
-                text = "OMR Diagnostics & Options",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text(
+                        text = "Diagnostics & Options",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Simur 0.1.0-alpha \u2022 Offline OMR",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
 
-            Spacer(Modifier.height(12.dp))
+                if (canRerun) {
+                    FilledTonalButton(
+                        onClick = {
+                            onRerunRecognition()
+                            onDismiss()
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Re-run OMR")
+                    }
+                }
+            }
 
-            // Recognition tweaks
+            Spacer(Modifier.height(14.dp))
+
+            // Recognition options
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -61,7 +111,7 @@ fun DiagnosticsSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Camera Dewarp / Lighting", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Enable perspective/illumination cleanup for photos",
+                        "Perspective & illumination cleanup for phone photos",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -94,7 +144,7 @@ fun DiagnosticsSheet(
 
             if (score == null) {
                 Text(
-                    text = "No score recognized yet. Scan or import a sheet music page to view diagnostics.",
+                    text = "No score currently open. Scan or import sheet music from Home to inspect OMR diagnostics.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -105,8 +155,17 @@ fun DiagnosticsSheet(
                 DiagnosticRow("Voices", score.voicesCount.toString())
                 DiagnosticRow("Mapped Events", score.events.size.toString())
 
-                score.diagnosticsSummary.forEach { (key, value) ->
-                    DiagnosticRow(key, value)
+                if (score.diagnosticsSummary.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "OMR Notices (${score.diagnosticsSummary.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    score.diagnosticsSummary.forEach { (key, value) ->
+                        DiagnosticNoticeCard(title = key, message = value)
+                    }
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -126,6 +185,56 @@ fun DiagnosticsSheet(
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.padding(12.dp),
                     )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
+            Text(
+                text = "About & Open-Source Licenses",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Simur runs 100% offline using these open-source libraries:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+
+            OPEN_SOURCE_LICENSES.forEach { entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = entry.role,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = entry.license,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
 
@@ -152,5 +261,33 @@ private fun DiagnosticRow(label: String, value: String) {
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+@Composable
+private fun DiagnosticNoticeCard(title: String, message: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+            if (message.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
     }
 }

@@ -10,6 +10,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.Keep
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -71,17 +71,26 @@ fun ScoreWebView(
     score: ScorePayload?,
     webCommands: SharedFlow<WebViewCommand>,
     onReady: () -> Unit,
+    onDisposed: () -> Unit,
     onNoteSelected: (eventId: String, bboxJson: String) -> Unit,
     onApplyEdit: (opJson: String) -> Unit,
     modifier: Modifier = Modifier,
+    darkTheme: Boolean = isSystemInDarkTheme(),
 ) {
-    val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val webViewHolder = remember {
         object {
             var webView: WebView? = null
         }
+    }
+
+    LaunchedEffect(darkTheme) {
+        val wv = webViewHolder.webView ?: return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.MusicApp && window.MusicApp.setTheme && window.MusicApp.setTheme($darkTheme);",
+            null,
+        )
     }
 
     LaunchedEffect(webCommands) {
@@ -91,7 +100,8 @@ fun ScoreWebView(
                 is WebViewCommand.LoadScore -> {
                     val quoted = JSONObject.quote(cmd.rawJson)
                     wv.evaluateJavascript(
-                        "window.MusicApp && window.MusicApp.loadScore && window.MusicApp.loadScore($quoted);",
+                        "window.MusicApp && window.MusicApp.setTheme && window.MusicApp.setTheme($darkTheme);" +
+                            "window.MusicApp && window.MusicApp.loadScore && window.MusicApp.loadScore($quoted);",
                         null,
                     )
                 }
@@ -102,12 +112,19 @@ fun ScoreWebView(
                         null,
                     )
                 }
+                is WebViewCommand.SetTheme -> {
+                    wv.evaluateJavascript(
+                        "window.MusicApp && window.MusicApp.setTheme && window.MusicApp.setTheme(${cmd.isDark});",
+                        null,
+                    )
+                }
             }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            onDisposed()
             webViewHolder.webView?.apply {
                 removeJavascriptInterface("AndroidBridge")
                 stopLoading()
@@ -149,7 +166,13 @@ fun ScoreWebView(
                         addJavascriptInterface(
                             AndroidBridge(
                                 mainHandler = mainHandler,
-                                onReadyCallback = onReady,
+                                onReadyCallback = {
+                                    evaluateJavascript(
+                                        "window.MusicApp && window.MusicApp.setTheme && window.MusicApp.setTheme($darkTheme);",
+                                        null,
+                                    )
+                                    onReady()
+                                },
                                 onNoteSelectedCallback = onNoteSelected,
                                 onApplyEditCallback = onApplyEdit,
                             ),
@@ -180,7 +203,7 @@ fun ScoreWebView(
                         text = if (score != null) {
                             "${score.title} (${score.notation.uppercase()})"
                         } else {
-                            "Interactive Score Player Ready"
+                            "Simur Score Player Ready"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,

@@ -53,12 +53,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import fi.simplemusicreader.app.model.NoteBbox
+import fi.simplemusicreader.app.model.PageDimensions
 import kotlin.math.min
 
 @Composable
 fun SourceImagePane(
     sourceBitmaps: List<Bitmap>,
     overlayBitmaps: List<Bitmap?>,
+    pageDimensions: List<PageDimensions>,
     currentPageIndex: Int,
     showOverlay: Boolean,
     highlightedBbox: NoteBbox?,
@@ -227,22 +229,31 @@ fun SourceImagePane(
                     )
 
                     if (highlightedBbox != null && highlightedBbox.page == safeIndex) {
-                        val imgW = originalBitmap?.width?.toFloat() ?: displayBitmap.width.toFloat()
-                        val imgH = originalBitmap?.height?.toFloat() ?: displayBitmap.height.toFloat()
+                        val refDims = pageDimensions.getOrNull(safeIndex)
+                        val coordW = refDims?.widthPx?.toFloat()
+                            ?: overlayBitmap?.width?.toFloat()
+                            ?: displayBitmap.width.toFloat()
+                        val coordH = refDims?.heightPx?.toFloat()
+                            ?: overlayBitmap?.height?.toFloat()
+                            ?: displayBitmap.height.toFloat()
+                        val imgW = displayBitmap.width.toFloat()
+                        val imgH = displayBitmap.height.toFloat()
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            if (imgW > 0f && imgH > 0f && size.width > 0f && size.height > 0f) {
+                            if (imgW > 0f && imgH > 0f && coordW > 0f && coordH > 0f && size.width > 0f && size.height > 0f) {
                                 val fitScale = min(size.width / imgW, size.height / imgH)
                                 val drawnW = imgW * fitScale
                                 val drawnH = imgH * fitScale
                                 val originX = (size.width - drawnW) / 2f
                                 val originY = (size.height - drawnH) / 2f
+                                val scaleX = drawnW / coordW
+                                val scaleY = drawnH / coordH
 
                                 val pad = 5.dp.toPx()
-                                val left = originX + highlightedBbox.x0 * fitScale - pad
-                                val top = originY + highlightedBbox.y0 * fitScale - pad
-                                val rectW = ((highlightedBbox.x1 - highlightedBbox.x0) * fitScale + pad * 2f)
+                                val left = originX + highlightedBbox.x0 * scaleX - pad
+                                val top = originY + highlightedBbox.y0 * scaleY - pad
+                                val rectW = ((highlightedBbox.x1 - highlightedBbox.x0) * scaleX + pad * 2f)
                                     .coerceAtLeast(12.dp.toPx())
-                                val rectH = ((highlightedBbox.y1 - highlightedBbox.y0) * fitScale + pad * 2f)
+                                val rectH = ((highlightedBbox.y1 - highlightedBbox.y0) * scaleY + pad * 2f)
                                     .coerceAtLeast(12.dp.toPx())
 
                                 drawRoundRect(

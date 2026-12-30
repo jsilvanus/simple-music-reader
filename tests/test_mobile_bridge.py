@@ -12,12 +12,30 @@ import pypdfium2 as pdfium
 import pytest
 
 from music_reader.cv import lyrics_ocr as cvlyrics
+from music_reader.ir import (
+    Diagnostic,
+    Event,
+    KeySignature,
+    Measure,
+    Meter,
+    PageInfo,
+    Pitch,
+    Score,
+    Source,
+    StaffInfo,
+    SystemInfo,
+    Voice,
+)
 from music_reader.mobile_bridge import (
     MobileSession,
     apply_edit_json,
+    deserialize_score,
+    export_ir_json,
     export_midi_b64,
     export_text,
+    load_ir_json,
     recognize_images_json,
+    serialize_score,
 )
 from tests.synth import StaffSpec, SystemSpec, parse_measures, render_pdf
 from tools.bench_satb import parse_midi_events
@@ -226,3 +244,134 @@ def test_module_level_json_singletons(tmp_path: Path):
     midi_b64 = export_midi_b64(voices_json=json.dumps([0]), tempo_bpm=90.0)
     midi_raw = base64.b64decode(midi_b64)
     assert midi_raw[:4] == b"MThd"
+
+
+def test_serialize_and_deserialize_score_ir_lossless_roundtrip():
+    from fractions import Fraction
+
+    rich = Score(
+        metadata={"title": "Ave Maria", "composer": "Trad"},
+        meter=Meter(3, 4, inferred=True),
+        alt_meters=[Meter(6, 8)],
+        key=KeySignature(fifths=-1, mode="major", inferred=False),
+        pages=[
+            PageInfo(
+                number=1,
+                kind="image",
+                width_px=1200,
+                height_px=1600,
+                dpi=240.0,
+                systems=[
+                    SystemInfo(
+                        index=0,
+                        staves=[
+                            StaffInfo(
+                                index=0,
+                                lines=[100.0, 112.0, 124.0, 136.0, 148.0],
+                                x0=50,
+                                x1=1150,
+                                spacing=12.0,
+                                clef="treble",
+                                clef_confirmed=True,
+                            )
+                        ],
+                    )
+                ],
+                music_fonts=["Bravura"],
+                skew_degrees=-0.4,
+            )
+        ],
+        voices=[
+            Voice(
+                id="1",
+                label="Soprano",
+                source_staff="system 1 staff 1",
+                measures=[
+                    Measure(
+                        index=0,
+                        source=Source(page=1, bbox=(50, 90, 600, 160), system=0, staff=0),
+                        repeat_start=True,
+                        volta=1,
+                        clef="treble",
+                        events=[
+                            Event(
+                                kind="note",
+                                duration=Fraction(3, 8),
+                                pitch=Pitch("F", 4, 0),
+                                onset=Fraction(0),
+                                measure=0,
+                                voice="1",
+                                accidental="n",
+                                dots=1,
+                                tie_start=True,
+                                confidence=0.92,
+                                source=Source(page=1, bbox=(120, 110, 145, 135), system=0, staff=0, component=7),
+                                tuplet=(3, 2),
+                                graces=[Pitch("E", 4, 0)],
+                                fermata=True,
+                                lyrics=["A-", "Ma-"],
+                            ),
+                            Event(
+                                kind="rest",
+                                duration=Fraction(1, 4),
+                                pitch=None,
+                                onset=Fraction(3, 8),
+                                measure=0,
+                                voice="1",
+                            ),
+                        ],
+                    )
+                ],
+            )
+        ],
+        diagnostics=[
+            Diagnostic("INFO_TEST", "info", "All good", Source(page=1), measure=0),
+        ],
+        selection={"mode": "satb"},
+        meter_source="printed",
+        notation="modern",
+    )
+
+    encoded = json.dumps(serialize_score(rich))
+    restored = deserialize_score(json.loads(encoded))
+    assert restored == rich
+
+
+def test_mobile_session_ir_export_load_preserves_edits(tmp_path: Path):
+    png_bytes = _make_satb_png(tmp_path)
+    session_a = MobileSession()
+    session_a.recognize_images(
+        [png_bytes],
+        options={"voice": "satb", "notation": "modern", "lyrics_mode": "off", "title": "Saved Hymn"},
+    )
+    session_a.apply_edit({"op": "set_pitch", "event_id": "v0-m0-e0", "pitch": "A4"})
+    session_a.apply_edit({"op": "set_lyric", "event_id": "v0-m0-e0", "text": "Glo-"})
+    session_a.apply_edit({"op": "set_tempo", "tempo_bpm": 116.0})
+
+    ir_json = session_a.export_ir_json()
+
+    # Restore into a fresh session without running OMR
+    session_b = MobileSession()
+    restored_payload = session_b.load_ir_json(ir_json)
+    assert restored_payload["title"] == "Saved Hymn"
+    assert restored_payload["tempo_bpm"] == 116.0
+    assert restored_payload["events"]["v0-m0-e0"]["pitch"] == "A4"
+    assert restored_payload["events"]["v0-m0-e0"]["lyrics"] == ["Glo-"]
+    assert "Glo-" in restored_payload["abc"]
+    assert len(restored_payload["pages"]) == 1
+
+    # Further hand-tweak works immediately on the restored session
+    edited_again = session_b.apply_edit({"op": "nudge_pitch", "event_id": "v0-m0-e0", "diatonic_steps": 1})
+    assert edited_again["events"]["v0-m0-e0"]["pitch"] == "B4"
+
+    # Module-level singleton export_ir_json / load_ir_json round-trip
+    recognize_images_json(
+        [png_bytes],
+        options_json=json.dumps({"voice": "satb", "lyrics_mode": "off", "title": "Module IR"}),
+    )
+    apply_edit_json(json.dumps({"op": "set_lyric", "event_id": "v0-m0-e0", "text": "Ky-"}))
+    mod_ir = export_ir_json()
+    reloaded = json.loads(load_ir_json(mod_ir, tempo_bpm=88.0))
+    assert reloaded["title"] == "Module IR"
+    assert reloaded["tempo_bpm"] == 88.0
+    assert reloaded["events"]["v0-m0-e0"]["lyrics"] == ["Ky-"]

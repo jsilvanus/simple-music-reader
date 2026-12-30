@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,8 +17,10 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,15 +41,12 @@ import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -66,11 +66,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -86,9 +87,10 @@ import fi.simplemusicreader.app.ui.ScoreViewModel
 import fi.simplemusicreader.app.ui.WebViewCommand
 import fi.simplemusicreader.app.ui.components.DiagnosticsSheet
 import fi.simplemusicreader.app.ui.components.FormatActionBar
+import fi.simplemusicreader.app.ui.components.HomeScreen
 import fi.simplemusicreader.app.ui.components.ScoreWebView
 import fi.simplemusicreader.app.ui.components.SourceImagePane
-import fi.simplemusicreader.app.ui.theme.SimpleMusicReaderTheme
+import fi.simplemusicreader.app.ui.theme.SimurTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -123,10 +125,8 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            SimpleMusicReaderTheme {
-                SimpleMusicReaderScreen(
-                    viewModel = viewModel,
-                )
+            SimurTheme {
+                SimurAppScreen(viewModel = viewModel)
             }
         }
     }
@@ -174,16 +174,21 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SimpleMusicReaderScreen(
+fun SimurAppScreen(
     viewModel: ScoreViewModel,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val darkTheme = isSystemInDarkTheme()
 
     var showDiagnostics by remember { mutableStateOf(false) }
     var pendingSaveFormat by remember { mutableStateOf<ExportFormat?>(null) }
+
+    BackHandler(enabled = !uiState.showHome) {
+        viewModel.navigateHome()
+    }
 
     LaunchedEffect(uiState.errorMessage) {
         val msg = uiState.errorMessage ?: return@LaunchedEffect
@@ -317,7 +322,11 @@ fun SimpleMusicReaderScreen(
                 }
                 ExportFormat.MIDI -> {
                     viewModel.getExportMidiBytes().onSuccess { bytes ->
-                        val shareOk = shareMidiBytes(context, bytes, uiState.sourceTitle)
+                        val shareOk = shareMidiBytes(
+                            context = context,
+                            bytes = bytes,
+                            title = uiState.score?.title ?: uiState.sourceTitle,
+                        )
                         if (!shareOk) {
                             snackbarHostState.showSnackbar("Unable to share MIDI file")
                         }
@@ -333,7 +342,7 @@ fun SimpleMusicReaderScreen(
 
     val onHoldFormat: (ExportFormat) -> Unit = { format ->
         pendingSaveFormat = format
-        val baseName = sanitizeFilename(uiState.score?.title ?: uiState.sourceTitle)
+        val baseName = "simur_${sanitizeFilename(uiState.score?.title ?: uiState.sourceTitle)}"
         createDocLauncher.launch(
             CreateDocRequest(
                 mimeType = format.mimeType,
@@ -345,148 +354,207 @@ fun SimpleMusicReaderScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Column {
+            if (uiState.showHome) {
                 TopAppBar(
                     title = {
-                        Column {
-                            Text(
-                                text = "Simple Music Reader",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_simur_logo),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(7.dp)),
                             )
-                            val subtitle = uiState.score?.let {
-                                "${it.title} \u2022 ${it.notation.uppercase()}"
-                            } ?: "Offline OMR & Score Player"
+                            Spacer(Modifier.width(10.dp))
                             Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "Simur",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     },
                     actions = {
-                        IconButton(onClick = launchCameraScan) {
-                            Icon(
-                                imageVector = Icons.Rounded.DocumentScanner,
-                                contentDescription = "Scan with Camera",
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                openDocsLauncher.launch(arrayOf("image/*", "application/pdf"))
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = "Import File or Photo",
-                            )
-                        }
-                        IconButton(onClick = pasteFromClipboard) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentPaste,
-                                contentDescription = "Paste Image from Clipboard",
-                            )
-                        }
                         IconButton(onClick = { showDiagnostics = true }) {
                             Icon(
                                 imageVector = Icons.Rounded.Analytics,
-                                contentDescription = "Diagnostics & Options",
+                                contentDescription = "Options & Licenses",
                             )
                         }
                     },
                 )
+            } else {
+                Column {
+                    TopAppBar(
+                        navigationIcon = {
+                            IconButton(onClick = viewModel::navigateHome) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = "Home & Recents",
+                                )
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    text = "Simur",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = uiState.score?.let {
+                                    "${it.title} \u2022 ${it.notation.uppercase()}"
+                                } ?: uiState.sourceTitle
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = launchCameraScan) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DocumentScanner,
+                                    contentDescription = "Scan with Camera",
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    openDocsLauncher.launch(arrayOf("image/*", "application/pdf"))
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = "Import File or Photo",
+                                )
+                            }
+                            IconButton(onClick = pasteFromClipboard) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentPaste,
+                                    contentDescription = "Paste Image from Clipboard",
+                                )
+                            }
+                            IconButton(onClick = { showDiagnostics = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Analytics,
+                                    contentDescription = "Diagnostics & Options",
+                                )
+                            }
+                        },
+                    )
 
-                // Compact Mode Selector bar (Auto / SATB / Chant)
-                Surface(
-                    tonalElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    // Compact Mode Selector bar (Auto / SATB / Chant)
+                    Surface(
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        SingleChoiceSegmentedButtonRow {
-                            RecognitionPreset.entries.forEachIndexed { idx, preset ->
-                                SegmentedButton(
-                                    selected = uiState.preset == preset,
-                                    onClick = { viewModel.setPreset(preset) },
-                                    shape = SegmentedButtonDefaults.itemShape(
-                                        index = idx,
-                                        count = RecognitionPreset.entries.size,
-                                    ),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            SingleChoiceSegmentedButtonRow {
+                                RecognitionPreset.entries.forEachIndexed { idx, preset ->
+                                    SegmentedButton(
+                                        selected = uiState.preset == preset,
+                                        onClick = { viewModel.setPreset(preset) },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = idx,
+                                            count = RecognitionPreset.entries.size,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (uiState.selectedEventId != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
                                 ) {
                                     Text(
-                                        text = preset.label,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = uiState.selectedEventId.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     )
                                 }
                             }
                         }
+                    }
 
-                        if (uiState.selectedEventId != null) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                            ) {
+                    AnimatedVisibility(visible = uiState.isProcessing) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            if (uiState.processingMessage.isNotBlank()) {
                                 Text(
-                                    text = uiState.selectedEventId.orEmpty(),
+                                    text = uiState.processingMessage,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
                                 )
                             }
-                        }
-                    }
-                }
-
-                AnimatedVisibility(visible = uiState.isProcessing) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        if (uiState.processingMessage.isNotBlank()) {
-                            Text(
-                                text = uiState.processingMessage,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                            )
                         }
                     }
                 }
             }
         },
         bottomBar = {
-            FormatActionBar(
-                enabled = uiState.score != null && !uiState.isProcessing,
-                onTapFormat = onTapFormat,
-                onHoldFormat = onHoldFormat,
-            )
+            if (!uiState.showHome) {
+                FormatActionBar(
+                    enabled = uiState.score != null && !uiState.isProcessing,
+                    onTapFormat = onTapFormat,
+                    onHoldFormat = onHoldFormat,
+                )
+            }
         },
     ) { innerPadding ->
-        SplitWorkspaceContent(
-            uiState = uiState,
-            webCommands = viewModel.webCommands,
-            onScanClick = launchCameraScan,
-            onImportClick = { openDocsLauncher.launch(arrayOf("image/*", "application/pdf")) },
-            onPasteClick = pasteFromClipboard,
-            onSelectPage = viewModel::selectPage,
-            onToggleOverlay = viewModel::setShowOverlay,
-            onWebReady = viewModel::onWebViewReady,
-            onNoteSelected = viewModel::onNoteSelectedFromWeb,
-            onApplyEdit = viewModel::applyEditFromWeb,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        )
+        if (uiState.showHome) {
+            HomeScreen(
+                preset = uiState.preset,
+                recents = uiState.recents,
+                thumbnails = uiState.recentThumbnails,
+                activeScoreTitle = uiState.score?.title,
+                onSelectPreset = viewModel::setPreset,
+                onScanClick = launchCameraScan,
+                onImportClick = { openDocsLauncher.launch(arrayOf("image/*", "application/pdf")) },
+                onPasteClick = pasteFromClipboard,
+                onResumeActive = viewModel::resumeActiveScore,
+                onOpenRecent = viewModel::openRecent,
+                onRenameRecent = viewModel::renameRecent,
+                onDeleteRecent = viewModel::deleteRecent,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+        } else {
+            SplitWorkspaceContent(
+                uiState = uiState,
+                webCommands = viewModel.webCommands,
+                darkTheme = darkTheme,
+                onSelectPage = viewModel::selectPage,
+                onToggleOverlay = viewModel::setShowOverlay,
+                onWebReady = viewModel::onWebViewReady,
+                onWebDisposed = viewModel::onWebViewDisposed,
+                onNoteSelected = viewModel::onNoteSelectedFromWeb,
+                onApplyEdit = viewModel::applyEditFromWeb,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+        }
     }
 
     if (showDiagnostics) {
@@ -495,8 +563,10 @@ fun SimpleMusicReaderScreen(
             pageCount = uiState.sourceBitmaps.size,
             cameraMode = uiState.cameraMode,
             lyricsMode = uiState.lyricsMode,
+            canRerun = !uiState.showHome && uiState.sourcePagesPng.isNotEmpty() && !uiState.isProcessing,
             onToggleCameraMode = viewModel::setCameraMode,
             onSelectLyricsMode = viewModel::setLyricsMode,
+            onRerunRecognition = viewModel::rerunRecognition,
             onDismiss = { showDiagnostics = false },
         )
     }
@@ -506,26 +576,15 @@ fun SimpleMusicReaderScreen(
 private fun SplitWorkspaceContent(
     uiState: ScoreUiState,
     webCommands: SharedFlow<WebViewCommand>,
-    onScanClick: () -> Unit,
-    onImportClick: () -> Unit,
-    onPasteClick: () -> Unit,
+    darkTheme: Boolean,
     onSelectPage: (Int) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onWebReady: () -> Unit,
+    onWebDisposed: () -> Unit,
     onNoteSelected: (String, String) -> Unit,
     onApplyEdit: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (uiState.sourceBitmaps.isEmpty()) {
-        EmptyScoreState(
-            onScanClick = onScanClick,
-            onImportClick = onImportClick,
-            onPasteClick = onPasteClick,
-            modifier = modifier,
-        )
-        return
-    }
-
     var topFraction by remember { mutableFloatStateOf(0.42f) }
     var isTopCollapsed by remember { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -535,10 +594,11 @@ private fun SplitWorkspaceContent(
         val dividerHeight = 28.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!isTopCollapsed) {
+            if (!isTopCollapsed && uiState.sourceBitmaps.isNotEmpty()) {
                 SourceImagePane(
                     sourceBitmaps = uiState.sourceBitmaps,
                     overlayBitmaps = uiState.overlayBitmaps,
+                    pageDimensions = uiState.score?.pages.orEmpty(),
                     currentPageIndex = uiState.currentPageIndex,
                     showOverlay = uiState.showOverlay,
                     highlightedBbox = uiState.highlightedBbox,
@@ -550,58 +610,59 @@ private fun SplitWorkspaceContent(
                 )
             }
 
-            // Resizable / collapsible divider bar
-            Surface(
-                tonalElevation = 3.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(dividerHeight)
-                    .pointerInput(totalHeightPx) {
-                        detectVerticalDragGestures { change, dragAmount ->
-                            change.consume()
-                            if (isTopCollapsed && dragAmount > 6f) {
-                                isTopCollapsed = false
-                            }
-                            topFraction = (topFraction + dragAmount / totalHeightPx)
-                                .coerceIn(0.20f, 0.72f)
-                        }
-                    },
-            ) {
-                Row(
+            if (uiState.sourceBitmaps.isNotEmpty()) {
+                Surface(
+                    tonalElevation = 3.dp,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .fillMaxWidth()
+                        .height(dividerHeight)
+                        .pointerInput(totalHeightPx) {
+                            detectVerticalDragGestures { change, dragAmount ->
+                                change.consume()
+                                if (isTopCollapsed && dragAmount > 6f) {
+                                    isTopCollapsed = false
+                                }
+                                topFraction = (topFraction + dragAmount / totalHeightPx)
+                                    .coerceIn(0.20f, 0.72f)
+                            }
+                        },
                 ) {
-                    Text(
-                        text = if (isTopCollapsed) "Source Page (hidden)" else "Source Page",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .width(42.dp)
-                            .height(4.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(2.dp),
-                            ),
-                    )
-
-                    IconButton(
-                        onClick = { isTopCollapsed = !isTopCollapsed },
-                        modifier = Modifier.size(28.dp),
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Icon(
-                            imageVector = if (isTopCollapsed) {
-                                Icons.Rounded.ExpandMore
-                            } else {
-                                Icons.Rounded.ExpandLess
-                            },
-                            contentDescription = if (isTopCollapsed) "Expand source page" else "Collapse source page",
+                        Text(
+                            text = if (isTopCollapsed) "Source Page (hidden)" else "Source Page",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(4.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.outline,
+                                    shape = RoundedCornerShape(2.dp),
+                                ),
+                        )
+
+                        IconButton(
+                            onClick = { isTopCollapsed = !isTopCollapsed },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isTopCollapsed) {
+                                    Icons.Rounded.ExpandMore
+                                } else {
+                                    Icons.Rounded.ExpandLess
+                                },
+                                contentDescription = if (isTopCollapsed) "Expand source page" else "Collapse source page",
+                            )
+                        }
                     }
                 }
             }
@@ -611,88 +672,14 @@ private fun SplitWorkspaceContent(
                 score = uiState.score,
                 webCommands = webCommands,
                 onReady = onWebReady,
+                onDisposed = onWebDisposed,
                 onNoteSelected = onNoteSelected,
                 onApplyEdit = onApplyEdit,
+                darkTheme = darkTheme,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(if (isTopCollapsed) 1f else (1f - topFraction)),
+                    .weight(if (isTopCollapsed || uiState.sourceBitmaps.isEmpty()) 1f else (1f - topFraction)),
             )
-        }
-    }
-}
-
-@Composable
-private fun EmptyScoreState(
-    onScanClick: () -> Unit,
-    onImportClick: () -> Unit,
-    onPasteClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(72.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(38.dp),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = "Scan or Import Sheet Music",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Recognize modern hymns, SATB scores, and Gregorian chant offline with on-device OMR and ML Kit lyrics OCR.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-
-        Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = onScanClick,
-            modifier = Modifier.fillMaxWidth(0.8f),
-        ) {
-            Icon(Icons.Rounded.DocumentScanner, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Scan with Camera")
-        }
-
-        Spacer(Modifier.height(10.dp))
-        FilledTonalButton(
-            onClick = onImportClick,
-            modifier = Modifier.fillMaxWidth(0.8f),
-        ) {
-            Icon(Icons.Rounded.FolderOpen, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Import PDF or Photo")
-        }
-
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onPasteClick,
-            modifier = Modifier.fillMaxWidth(0.8f),
-        ) {
-            Icon(Icons.Rounded.ContentPaste, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Paste from Clipboard")
         }
     }
 }
@@ -721,7 +708,8 @@ private suspend fun saveExportToUri(
 private fun shareMidiBytes(context: Context, bytes: ByteArray, title: String): Boolean {
     return try {
         val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(exportsDir, "${sanitizeFilename(title)}.mid")
+        val fileName = "simur_${sanitizeFilename(title)}.mid"
+        val file = File(exportsDir, fileName)
         file.writeBytes(bytes)
         val uri = FileProvider.getUriForFile(
             context,
@@ -731,7 +719,7 @@ private fun shareMidiBytes(context: Context, bytes: ByteArray, title: String): B
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "audio/midi"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "$title.mid")
+            putExtra(Intent.EXTRA_SUBJECT, fileName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(shareIntent, "Share MIDI"))
