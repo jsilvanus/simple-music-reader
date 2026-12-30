@@ -62,7 +62,7 @@ def extract_components(res: np.ndarray, sp: float) -> list[Comp]:
         # barline columns cleanly so both staves receive the barline and the touched symbol stays intact.
         if h >= 11.0 * sp and w > 0.5 * sp:
             runs = np.array([longest_run(mask[:, col]) for col in range(w)])
-            bar_cols = runs >= 0.92 * h
+            bar_cols = (runs >= 0.92 * h) | (runs >= 10.5 * sp)
             if bar_cols.any():
                 bar_spans: list[tuple[int, int]] = []
                 col = 0
@@ -78,12 +78,21 @@ def extract_components(res: np.ndarray, sp: float) -> list[Comp]:
                 if bar_spans:
                     rem = mask.copy()
                     for c0, c1 in bar_spans:
-                        sub = mask[:, c0:c1]
+                        # Trim barline vertically to its actual continuous run so slurs/stems extending
+                        # above or below the barline remain intact in `rem`.
+                        r0_best, r1_best = 0, h - 1
+                        best_len = 0
+                        for col_i in range(c0, c1):
+                            for ra, rb in _runs(mask[:, col_i]):
+                                if rb - ra + 1 > best_len:
+                                    best_len = rb - ra + 1
+                                    r0_best, r1_best = int(ra), int(rb)
+                        sub = mask[r0_best : r1_best + 1, c0:c1]
                         ba = int(sub.sum())
                         if ba >= min_area:
-                            comps.append(Comp(next_id, x + c0, y, x + c1, y + h, ba, sub.copy()))
+                            comps.append(Comp(next_id, x + c0, y + r0_best, x + c1, y + r1_best + 1, ba, sub.copy()))
                             next_id += 1
-                        rem[:, max(0, c0 - 1) : min(w, c1 + 1)] = False
+                        rem[r0_best : r1_best + 1, max(0, c0 - 1) : min(w, c1 + 1)] = False
                     rn, rlab, rstats, _ = cv2.connectedComponentsWithStats(rem.astype(np.uint8), connectivity=8)
                     for ri in range(1, rn):
                         rx, ry, rw, rh, ra = (int(v) for v in rstats[ri])
@@ -166,7 +175,7 @@ def find_heads(c: Comp, sp: float) -> list[Head]:
                     continue
                 cy_sub = y + float(np.nonzero(sub_reg)[0].mean())
                 pair.append(Head(c.x0 + (xa + xb) / 2 - pad, c.y0 + cy_sub - pad,
-                                 c.x0 + xa - pad, c.y0 + ya - pad, c.x0 + xb - pad, c.y0 + yb - pad, ink, ink < 0.8))
+                                 c.x0 + xa - pad, c.y0 + ya - pad, c.x0 + xb - pad, c.y0 + yb - pad, ink, ink < 0.72))
             if len(pair) == 2 and abs(pair[0].cy - pair[1].cy) >= 0.25 * sp:
                 heads.extend(pair)
                 continue
@@ -220,14 +229,14 @@ def find_holes(bw: np.ndarray, sp: float, half_out: Optional[list[Head]] = None)
     pad_x, pad_y = 0.25 * sp, 0.2 * sp
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in stats[i])
-        if 0.2 * sp * sp <= a <= 0.9 * sp * sp and 0.5 * sp <= w <= 1.3 * sp:
+        if 0.2 * sp * sp <= a <= 0.9 * sp * sp and 0.5 * sp <= w <= 1.3 * sp and h <= 1.22 * w:
             fill = a / (w * h)
             if 0.25 * sp <= h <= 0.8 * sp and 0.42 <= fill <= 1.0 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85:
                 out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
                 continue
             # Whole notes and tilted LilyPond/Emmentaler half notes sitting in a space can have a taller
             # oval hole (0.80..0.90 sp) with diagonal fill ~0.42..0.88, whereas rectangular pockets
-            # between staff lines and vertical strokes have fill >= 0.90.
+            # between staff lines and vertical strokes have fill >= 0.90 or h > 1.22*w.
             if (0.8 * sp < h <= 0.90 * sp and 0.50 * sp <= w <= 1.25 * sp
                     and 0.42 <= fill <= 0.88 and _solidity(lab[y : y + h, x : x + w] == i) >= 0.85):
                 out.append(Head(float(cents[i][0]), float(cents[i][1]), x - pad_x, y - pad_y, x + w + pad_x, y + h + pad_y, 0.6, True))
@@ -236,8 +245,38 @@ def find_holes(bw: np.ndarray, sp: float, half_out: Optional[list[Head]] = None)
         if 0.015 * sp * sp <= a <= 0.5 * sp * sp and 0.15 * sp <= w <= 1.3 * sp and h <= 0.6 * sp:
             small_split.append((x, y, w, h, a, float(cents[i][0]), float(cents[i][1])))
 
-    # Pair up split half-holes across staff lines
-    used = set()
+    # Pair up split half-holes across staff lines. Also allow a small hole already in `out`
+    # (e.g. a tilted LilyPond half note sitting on a staff line where one side of the line is
+    # >= 0.20*sp^2 and the other side is in `small_split`) to merge with its opposite half so
+    # the combined hole's centroid lands squarely on the staff line instead of half a space off.
+    used: set[int] = set()
+    used_out: set[int] = set()
+    out_raw: list[tuple[int, int, int, int, int, float, float]] = []
+    # Reconstruct raw hole tuples for small entries in `out` that could be one half of a line-split hole
+    for oi, oh in enumerate(out):
+        rw = oh.x1 - oh.x0 - 2 * pad_x
+        rh = oh.y1 - oh.y0 - 2 * pad_y
+        if rh <= 0.58 * sp and rw <= 1.25 * sp:
+            out_raw.append((oi, int(round(oh.x0 + pad_x)), int(round(oh.y0 + pad_y)), int(round(rw)), int(round(rh)), oh.cx, oh.cy))
+    for oi, ox, oy, ow, oh_h, ocx, ocy in out_raw:
+        for k, h2 in enumerate(small_split):
+            if k in used:
+                continue
+            if abs(ocx - h2[5]) > 0.65 * sp:
+                continue
+            top_y0, top_y1, bot_y0, bot_y1 = (oy, oy + oh_h, h2[1], h2[1] + h2[3]) if oy < h2[1] else (h2[1], h2[1] + h2[3], oy, oy + oh_h)
+            gap = bot_y0 - top_y1
+            if not (0 <= gap <= 0.4 * sp):
+                continue
+            tot_x0 = min(ox, h2[0])
+            tot_x1 = max(ox + ow, h2[0] + h2[2])
+            tot_y0, tot_y1 = top_y0, bot_y1
+            tot_w, tot_h = tot_x1 - tot_x0, tot_y1 - tot_y0
+            if 0.5 * sp <= tot_w <= 1.35 * sp and 0.35 * sp <= tot_h <= 1.05 * sp:
+                used.add(k)
+                used_out.add(oi)
+                out[oi] = Head((ocx + h2[5]) / 2, (ocy + h2[6]) / 2, tot_x0 - pad_x, tot_y0 - pad_y, tot_x1 + pad_x, tot_y1 + pad_y, 0.6, True)
+                break
     for j, h1 in enumerate(small_split):
         if j in used:
             continue
@@ -673,8 +712,21 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             nxt = tail[nxt_idx] if nxt_idx is not None else None
             # Do NOT check `holes` here: `find_holes` matches the enclosed triangle inside digit `4`
             # of `2/4` and `5/4` time signatures, which would prematurely break key signatures (e.g. 920, 952).
+            # Also do not break if `nxt` is the top/bottom notehead of a header vocal ambitus (two vertically
+            # aligned stemless noteheads + centered vertical range bar immediately preceding a time signature).
+            nxt_is_ambitus = False
+            if nxt is not None and 0.8 * sp <= nxt.w <= 1.8 * sp and 0.7 * sp <= nxt.h <= 1.5 * sp and len(heads_of(nxt)) == 1:
+                amb_cands = [
+                    tail[ak] for ak in range(after_idx, min(len(tail), after_idx + 14))
+                    if tail[ak].id not in consumed_header and tail[ak].x0 <= nxt.x0 + 1.8 * sp
+                    and staff.top - 3.5 * sp <= tail[ak].cy <= staff.bottom + 3.5 * sp
+                ]
+                ah = [ac for ac in amb_cands if 0.8 * sp <= ac.w <= 1.8 * sp and 0.7 * sp <= ac.h <= 1.5 * sp and len(heads_of(ac)) == 1]
+                ab = [ac for ac in amb_cands if ac.w <= 0.35 * sp and ac.h >= 1.0 * sp]
+                if len(ah) == 2 and len(ab) == 1 and abs(ah[0].cx - ah[1].cx) <= 0.4 * sp:
+                    nxt_is_ambitus = True
             note_gap_lim = 0.85 * sp if not key_accs else 1.5 * sp
-            if (nxt is not None and not looks_like_time(nxt) and heads_of(nxt) and nxt.x0 - c.x1 <= note_gap_lim
+            if (nxt is not None and not nxt_is_ambitus and not looks_like_time(nxt) and heads_of(nxt) and nxt.x0 - c.x1 <= note_gap_lim
                     and any(abs(h.cy - c.cy) <= 1.2 * sp for h in heads_of(nxt))
                     and not _time_cluster(tail, nxt_idx, c.x1, staff)):
                 break  # belongs to the first note, not to the key signature
@@ -696,6 +748,51 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
     else:
         res.key_fifths = 0
     header_end = last_x1
+    # Skip an optional choral vocal ambitus (two vertically aligned stemless noteheads joined by a
+    # centered thin vertical range line) placed between key signature and time signature.
+    amb_start = next(
+        (k for k, c in enumerate(tail)
+         if c.id not in consumed_header and c.x0 >= header_end - 0.1 * sp
+         and staff.top - 3.5 * sp <= c.cy <= staff.bottom + 3.5 * sp),
+        None,
+    )
+    if amb_start is not None:
+        amb_x0 = tail[amb_start].x0
+        if amb_x0 - header_end <= 2.8 * sp:
+            amb_grp: list[tuple[int, Comp]] = []
+            for ak in range(amb_start, min(len(tail), amb_start + 16)):
+                ac = tail[ak]
+                if ac.id in consumed_header:
+                    continue
+                if ac.x0 > amb_x0 + 1.8 * sp:
+                    break
+                if staff.top - 3.5 * sp <= ac.cy <= staff.bottom + 3.5 * sp:
+                    amb_grp.append((ak, ac))
+            amb_heads = [
+                (ak, ac) for ak, ac in amb_grp
+                if 0.8 * sp <= ac.w <= 1.8 * sp and 0.7 * sp <= ac.h <= 1.5 * sp and len(heads_of(ac)) == 1
+            ]
+            amb_bars = [
+                (ak, ac) for ak, ac in amb_grp
+                if ac.w <= 0.35 * sp and ac.h >= 1.0 * sp
+            ]
+            if len(amb_heads) == 2 and len(amb_bars) == 1:
+                h_top, h_bot = sorted((ac for _, ac in amb_heads), key=lambda c: c.cy)
+                b_mid = amb_bars[0][1]
+                if (abs(h_top.cx - h_bot.cx) <= 0.4 * sp
+                        and abs(b_mid.cx - (h_top.cx + h_bot.cx) / 2.0) <= 0.4 * sp
+                        and b_mid.y0 >= h_top.y0 and b_mid.y1 <= h_bot.y1):
+                    amb_end = max(ac.x1 for _, ac in amb_heads + amb_bars)
+                    next_idx = max(ak for ak, _ in amb_heads + amb_bars) + 1
+                    while next_idx < len(tail) and (tail[next_idx].cy < staff.top - 1.2 * sp or tail[next_idx].cy > staff.bottom + 1.2 * sp):
+                        next_idx += 1
+                    if next_idx < len(tail) and _read_time_block(tail, next_idx, float(amb_end), staff) is not None:
+                        for _, ac in amb_heads + amb_bars:
+                            consumed_header.add(ac.id)
+                        _mark(res, "clef", (min(h_top.x0, h_bot.x0), h_top.y0, max(h_top.x1, h_bot.x1), h_bot.y1), "ambitus")
+                        header_end = float(amb_end)
+                        idx = next_idx
+
     def _is_header_note(c: Comp) -> bool:
         if c.w > 1.8 * sp:
             return False
@@ -837,6 +934,21 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             keep_hs, found_accs = embedded
             comp_heads[c.id] = keep_hs
             accs.extend(found_accs)
+    split_acc_ids: set[int] = set()
+    for ci in range(len(content)):
+        c1 = content[ci]
+        if c1.id in split_acc_ids or not (staff.top - 2.5 * sp <= c1.cy <= staff.bottom + 2.5 * sp):
+            continue
+        for cj in range(ci + 1, min(len(content), ci + 8)):
+            c2 = content[cj]
+            if c2.x0 - c1.x1 > 0.6 * sp:
+                break
+            if c2.id in split_acc_ids:
+                continue
+            if _try_merge_accidental(c1, c2, sp) is not None:
+                split_acc_ids.add(c1.id)
+                split_acc_ids.add(c2.id)
+                break
     standalone: list[Head] = []
     for hole in my_holes:
         if any(abs(hole.cx - b.cx) < 0.7 * sp and abs(hole.cy - b.cy) < 0.7 * sp for hs in comp_heads.values() for b in hs):
@@ -853,8 +965,8 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         stemmed_owners = [c for c in owners if _find_stem(c, hole, sp)[0] is not None]
         owner = max(stemmed_owners or owners, key=lambda c: c.area, default=None)
         if owner is not None:
-            if classify_accidental(owner, sp) or _classify_rest(owner, staff) is not None:
-                continue  # the bowl of a flat sign or a rest pocket, not a note head
+            if owner.id in split_acc_ids or classify_accidental(owner, sp) or _classify_rest(owner, staff) is not None:
+                continue  # the bowl of a flat sign (whole or split) or a rest pocket, not a note head
             if any(not h.hollow for h in comp_heads[owner.id]):
                 continue  # stem already has a solid head; cannot also hold a hollow head
             if owner.h >= 1.5 * sp and _find_stem(owner, hole, sp)[0] is not None:
@@ -869,11 +981,6 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 standalone.append(hole)
         else:
             standalone.append(hole)
-    split_acc_ids: set[int] = set()
-    for ci in range(len(content) - 1):
-        if _try_merge_accidental(content[ci], content[ci + 1], sp) is not None:
-            split_acc_ids.add(content[ci].id)
-            split_acc_ids.add(content[ci + 1].id)
     for c in content:
         if (comp_heads[c.id] or c.id in split_acc_ids or c.h < 2.2 * sp or c.w > 1.5 * sp
                 or classify_accidental(c, sp) or _classify_rest(c, staff) is not None):
@@ -1047,7 +1154,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         if heads:
             for h in heads:
                 col_peers = [o for o in heads if abs(o.cx - h.cx) <= 1.1 * sp]
-                it = _make_note(staff, c, h, base, ledgers, res, src, tip_out=note_tips, col_heads=col_peers)
+                it = _make_note(staff, c, h, base, ledgers, res, src, tip_out=note_tips, col_heads=col_peers, voice=voice)
                 if it is not None:
                     if (beams is not None and not it.hollow and it.stem is not None
                             and it.flags == 0 and id(it) in note_tips):
@@ -1201,7 +1308,7 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             )
             if in_chord_text:
                 continue
-        target = _nearest_note(notes, c, sp)
+        target = _nearest_note(notes, c, sp, kind=kind)
         if above_staff and target is not None:
             ny = (target.bbox[1] + target.bbox[3]) / 2.0
             if ny > staff.top + 0.2 * sp or abs(ny - c.cy) > 0.9 * sp:
@@ -1241,16 +1348,28 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
             prev = cols[-1][-1]
             dx = abs(cols[-1][0].x - it.x)
             is_same_col = dx <= 0.8 * sp
-            # Two voices a harmonic second or side-by-side unison apart are offset by ~1 notehead width (~1.0-1.3 sp).
+            # Two voices a harmonic second, side-by-side unison, or displaced opposing-stem third apart
+            # are offset horizontally by ~1 notehead width (~1.0-1.45 sp).
             is_offset_pair = (
                 not is_same_col
                 and dx <= 1.45 * sp
                 and it.pos is not None
                 and prev.pos is not None
-                and abs(it.pos - prev.pos) <= 1
                 and (
-                    (it.comp >= 0 and it.comp == prev.comp)
-                    or (it.stem is not None and prev.stem is not None and it.stem != prev.stem)
+                    (
+                        abs(it.pos - prev.pos) <= 1
+                        and (
+                            (it.comp >= 0 and it.comp == prev.comp)
+                            or (it.stem is not None and prev.stem is not None and it.stem != prev.stem)
+                        )
+                    )
+                    or (
+                        abs(it.pos - prev.pos) <= 2
+                        and it.stem is not None
+                        and prev.stem is not None
+                        and it.stem != prev.stem
+                        and ((it.stem == "up" and it.pos > prev.pos) or (prev.stem == "up" and prev.pos > it.pos))
+                    )
                 )
             )
             if is_same_col or is_offset_pair:
@@ -1302,14 +1421,28 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 staggered_opp += 1
                 break
     multi_cols = sum(1 for col in cols if len(col) > 1)
+    # In monophonic notation, notes well below the middle line (pos <= 2) take upward stems and
+    # notes well above it (pos >= 6) take downward stems; inverted stems indicate opposing-voice SATB.
+    inverted_stems = sum(
+        1 for col in cols if len(col) == 1 and col[0].pos is not None
+        and ((col[0].stem == "down" and col[0].pos <= 2) or (col[0].stem == "up" and col[0].pos >= 6))
+    )
     opposing_voices = (
         (opp_cols >= 2 and ordered_opp >= 0.75 * opp_cols)
         or (opp_cols + staggered_opp >= 2 and (opp_cols == 0 or ordered_opp >= 0.75 * opp_cols))
         or (multi_cols >= 2 and staggered_opp >= 1 and (opp_cols == 0 or ordered_opp >= 0.75 * opp_cols))
+        or (opp_cols >= 1 and ordered_opp == opp_cols and inverted_stems >= 2)
+        or (multi_cols >= 2 and opp_cols >= 1 and ordered_opp == opp_cols and inverted_stems >= 1)
     )
 
     want_stem = "up" if voice == "top" else "down"
     other_stem = "down" if voice == "top" else "up"
+    want_notes_by_bar: dict[int, list[tuple[int, Fraction]]] = {}
+    if opposing_voices:
+        for col in cols:
+            for n in col:
+                if n.stem == want_stem and not n.both_stems and n.pos is not None:
+                    want_notes_by_bar.setdefault(_bar_idx(n.x), []).append((n.pos, n.duration or Fraction(0)))
     merged: list[Item] = []
     columns = 0
     last_kept_bar = -1
@@ -1336,6 +1469,18 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         else:
             it = col[0]
             b_idx = _bar_idx(it.x)
+            if opposing_voices and it.stem is None and it.duration is not None and it.duration >= Fraction(1) and it.pos is not None:
+                # A stemless whole note sitting in the other voice's register while our voice has
+                # active stemmed notes in the same measure belongs to the other voice (e.g. Soprano/Tenor
+                # holds a whole note while Alto/Bass moves below it).
+                bar_wants = want_notes_by_bar.get(b_idx, [])
+                if bar_wants:
+                    w_pos = [p for p, _ in bar_wants]
+                    w_dur = sum((d for _, d in bar_wants), Fraction(0))
+                    if voice == "bottom" and (max(w_pos) <= it.pos - 3 or (max(w_pos) <= it.pos - 1 and w_dur >= Fraction(1, 2))):
+                        continue
+                    if voice == "top" and (min(w_pos) >= it.pos + 3 or (min(w_pos) >= it.pos + 1 and w_dur >= Fraction(1, 2))):
+                        continue
             if not it.both_stems and it.stem == other_stem:
                 if opposing_voices:
                     # On an opposing-stem polyphonic staff, a lone opposite-stem note belongs to the other
@@ -1371,6 +1516,17 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         diag("CHORD_OR_POLYPHONY", "warning",
              f"{columns} column(s) with several note heads (two voices on one staff?); the {which} note is taken as the melody "
              f"(--voice {'bottom' if voice == 'top' else 'top'} reads the other voice)", None)
+    elif not opposing_voices:
+        # On a single-voice staff, an eighth-rest shape standing at the exact same x column directly
+        # under/over a notehead is a curved slur end or ornament fragment, never a simultaneous rest.
+        res.items = [
+            it for it in res.items
+            if not (
+                it.kind == "rest"
+                and it.duration == Fraction(1, 8)
+                and any(abs(n.x - it.x) <= 0.65 * sp for n in merged)
+            )
+        ]
     for group in tri_groups:  # three columns sound as two: every duration is two thirds of what is written
         for col in group:
             for it in col:
@@ -2111,7 +2267,8 @@ def _is_common_time(c: Comp, staff: Staff) -> bool:
         or not m[int(0.4 * h) : int(0.6 * h), int(0.35 * w) : int(0.7 * w)].any()
         or float(m[int(0.56 * h) : int(0.80 * h), int(0.35 * w) : int(0.75 * w)].mean()) <= 0.08
     )
-    top_right, bottom_right = m[: int(0.35 * h), int(0.5 * w) :], m[int(0.65 * h) :, int(0.5 * w) :]
+    top_right = m[: int(0.35 * h), int(0.5 * w) :]
+    bottom_right = m[int(0.65 * h) :, int(0.30 * w) :]
     left_col_cov = float(m[:, :max(1, int(0.3 * w))].any(axis=1).mean())
     return bool((left >= 0.5 * h or left_col_cov >= 0.65) and mid_right_open and top_right.any() and bottom_right.any()
                 and not _is_cut_time(c, sp))
@@ -2124,7 +2281,7 @@ def _is_cut_time(c: Comp, sp: float) -> bool:
     a connected component, so test those shapes separately.
     """
     h, w = c.mask.shape
-    if not (2.8 * sp <= c.h <= 4.8 * sp):
+    if not (2.55 * sp <= c.h <= 4.8 * sp):
         return False
 
     # A disconnected slash is tall and narrow. Check it before applying the
@@ -2354,7 +2511,16 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
                 abs(b.cy - d.cy) <= 1.3 * sp and xa - 1.5 * sp <= b.cx <= xb + 1.5 * sp
                 for b in brackets
             )
-            if not beamed and not has_bracket:
+            # Also accept un-bracketed equal-duration quarter/half triplets (e.g. slurred quarter triplets)
+            # when the '3' sits cleanly centered over/under three evenly spaced equal-duration notes.
+            equal_unbeamed = (
+                all(len(columns[k]) == 1 and columns[k][0].kind == "note" and columns[k][0].duration in (Fraction(1, 4), Fraction(1, 2)) for k in range(i, i + 3))
+                and len({columns[k][0].duration for k in range(i, i + 3)}) == 1
+                and abs(d.cx - columns[i + 1][0].x) <= 0.85 * sp
+                and (xb - xa) <= 8.0 * sp
+                and max(columns[i + 1][0].x - xa, xb - columns[i + 1][0].x) <= 1.5 * max(1.0, min(columns[i + 1][0].x - xa, xb - columns[i + 1][0].x))
+            )
+            if not beamed and not has_bracket and not equal_unbeamed:
                 continue
             off = abs(d.cx - (xa + xb) / 2)
             if off > max(1.2 * sp, 0.35 * (xb - xa)):
@@ -2384,7 +2550,8 @@ def _triplet_groups(items: list[Item], digits: list[Comp], brackets: list[Comp],
 
 def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res: StaffResult, src,
                tip_out: Optional[dict[int, tuple[float, float]]] = None,
-               col_heads: Optional[list[Head]] = None) -> Optional[Item]:
+               col_heads: Optional[list[Head]] = None,
+               voice: str = "top") -> Optional[Item]:
     sp = staff.spacing
     found = _staff_pos(staff, h, ledgers, res)
     if found is None:
@@ -2398,6 +2565,11 @@ def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res
     # A shared unison head only has both stems when there is no vertically stacked peer head in the same component.
     has_vertical_peer = bool(col_heads and any(o is not h and abs(o.cy - h.cy) >= 0.7 * sp for o in col_heads))
     both_stems = _has_both_stems(c, h, sp) if (c is not None and stem is not None and not has_vertical_peer) else False
+    if both_stems and c is not None and voice in ("top", "bottom"):
+        want_dir = "up" if voice == "top" else "down"
+        d_stem, d_len, d_tip = _find_stem_for_dir(c, h, sp, want_dir)
+        if d_stem is not None:
+            stem, tip_len, tip_pt = d_stem, d_len, d_tip
     flags = _count_flags(c, h, stem, tip_pt, sp, col_heads=col_heads) if stem else 0
     if stem is None:
         # On upscaled or slightly bold scores, a whole note sitting on a staff line can have its inner
@@ -2446,7 +2618,7 @@ def _find_stem(c: Comp, h: Head, sp: float, col_heads: Optional[list[Head]] = No
     half = (h.y1 - h.y0) / 2
     best_up = (0.0, 0, 0)    # (ext, x, tip_r0)
     best_dn = (0.0, 0, 0)    # (ext, x, tip_r1)
-    x_pad = 0.10 * sp if h.hollow else 0.25 * sp
+    x_pad = 0.25 * sp
     xa, xb = int(h.x0 - x_pad - c.x0), int(h.x1 + x_pad - c.x0)
     for x in range(max(0, xa), min(c.w, xb + 1)):
         for r0, r1 in _runs(m[:, x]):
@@ -2461,7 +2633,7 @@ def _find_stem(c: Comp, h: Head, sp: float, col_heads: Optional[list[Head]] = No
     if col_heads and len(col_heads) >= 2:
         top_cy = min(o.cy for o in col_heads)
         bot_cy = max(o.cy for o in col_heads)
-        if bot_cy - top_cy >= 0.7 * sp:
+        if bot_cy - top_cy >= 0.25 * sp:
             # Measure true stem extension beyond the outermost heads in the vertical stack so a stem
             # connecting two chord heads (e.g. a 5th/6th on one shared stem) isn't misread as opposing,
             # and two touching stacked whole notes aren't mistaken for half notes.
@@ -2486,6 +2658,27 @@ def _find_stem(c: Comp, h: Head, sp: float, col_heads: Optional[list[Head]] = No
     if direction is None or ext - half < 1.5 * sp:
         return None, 0, None
     return direction, ext - half, (c.x0 + x, c.y0 + tip)
+
+
+def _find_stem_for_dir(c: Comp, h: Head, sp: float, want_dir: str):
+    """Find specifically the upward or downward stem on a dual-stemmed shared unison notehead."""
+    m = c.mask
+    cy = h.cy - c.y0
+    ya, yb = h.y0 - c.y0 - 0.3 * sp, h.y1 - c.y0 + 0.3 * sp
+    half = (h.y1 - h.y0) / 2
+    best = (0.0, 0, 0)
+    xa, xb = int(h.x0 - 0.25 * sp - c.x0), int(h.x1 + 0.25 * sp - c.x0)
+    for x in range(max(0, xa), min(c.w, xb + 1)):
+        for r0, r1 in _runs(m[:, x]):
+            if r1 < ya or r0 > yb:
+                continue
+            ext = (cy - r0) if want_dir == "up" else (r1 - cy)
+            tip = r0 if want_dir == "up" else r1
+            if ext > best[0]:
+                best = (ext, x, tip)
+    if best[0] - half < 1.5 * sp:
+        return None, 0, None
+    return want_dir, best[0] - half, (c.x0 + best[1], c.y0 + best[2])
 
 
 def _has_both_stems(c: Comp, h: Head, sp: float) -> bool:
@@ -2583,12 +2776,25 @@ def _count_flags(c: Comp, h: Head, direction: str, tip, sp: float,
     return min(best, 3)
 
 
-def _nearest_note(notes: list[Item], c: Comp, sp: float) -> Optional[Item]:
-    best, bd = None, 1e9
+def _nearest_note(notes: list[Item], c: Comp, sp: float, kind: Optional[str] = None) -> Optional[Item]:
+    # For flats ('b'), the belly aligns with the notehead (~68% down from top of bbox);
+    # for sharps ('#') and naturals ('n'), the vertical center aligns directly with the notehead.
+    acc_y = (c.y0 + 0.68 * c.h) if kind == "b" else c.cy
+    best, best_cost = None, 1e9
     for n in notes:
         gap = n.bbox[0] - c.x1
-        if -0.3 * sp <= gap <= 1.5 * sp and abs(((n.bbox[1] + n.bbox[3]) / 2) - c.cy) <= 1.8 * sp and gap < bd:
-            best, bd = n, gap
+        if not (-0.3 * sp <= gap <= 2.4 * sp):
+            continue
+        ny = (n.bbox[1] + n.bbox[3]) / 2.0
+        dy = abs(ny - acc_y)
+        max_dy = 0.65 * sp if gap > 1.5 * sp else 1.8 * sp
+        if dy > max_dy:
+            continue
+        # Score vertical alignment primarily so in a stacked 2-voice chord an accidental attaches
+        # to the notehead on its own staff line/space rather than the other voice above/below it.
+        cost = dy + 0.25 * max(0.0, gap)
+        if cost < best_cost:
+            best, best_cost = n, cost
     return best
 
 
@@ -2598,14 +2804,20 @@ def _is_dot(c: Comp, sp: float) -> bool:
 
 
 def _note_for_dot(notes: list[Item], c: Comp, sp: float) -> Optional[Item]:
-    best, bd = None, 1e9
+    best, best_cost = None, 1e9
     for n in notes:
         gap = c.x0 - n.bbox[2]
-        ny = (n.bbox[1] + n.bbox[3]) / 2
-        if 0.2 * sp <= gap <= 2.4 * sp and -0.2 * sp <= ny - c.cy <= 0.7 * sp + 0.2 * sp and gap < bd:
-            best, bd = n, gap
-        elif 0.2 * sp <= gap <= 2.4 * sp and abs(ny - c.cy) <= 0.7 * sp and gap < bd:
-            best, bd = n, gap
+        ny = (n.bbox[1] + n.bbox[3]) / 2.0
+        if not (0.2 * sp <= gap <= 2.4 * sp):
+            continue
+        dy = abs(ny - c.cy)
+        if dy > 0.75 * sp:
+            continue
+        # Slight preference when dot sits in the space at or just above the notehead (standard engraving)
+        above_bonus = 0.12 * sp if -0.15 * sp <= ny - c.cy <= 0.65 * sp else 0.0
+        cost = dy - above_bonus + 0.25 * max(0.0, gap)
+        if cost < best_cost:
+            best, best_cost = n, cost
     return best
 
 

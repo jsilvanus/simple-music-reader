@@ -405,13 +405,12 @@ def remove_ledger_lines(res: np.ndarray, staves: list[Staff]) -> tuple[np.ndarra
     for idx_s, s in enumerate(staves):
         sp = s.spacing
         ya, yb = int(max(0, s.top - 5 * sp)), int(min(res.shape[0] - 1, s.bottom + 5 * sp))
-        if s.n_lines == 4:
-            # Clamp to vertical midpoints between neighboring chant staves so an upper staff
-            # cannot steal and erase the high ledger line belonging to the staff below.
-            if idx_s > 0:
-                ya = max(ya, int((staves[idx_s - 1].bottom + s.top) / 2.0))
-            if idx_s + 1 < len(staves):
-                yb = min(yb, int((s.bottom + staves[idx_s + 1].top) / 2.0))
+        # Clamp to vertical midpoints between neighboring staves so an upper staff
+        # cannot steal and erase high ledger lines belonging to the staff below.
+        if idx_s > 0:
+            ya = max(ya, int((staves[idx_s - 1].bottom + s.top) / 2.0))
+        if idx_s + 1 < len(staves):
+            yb = min(yb, int((s.bottom + staves[idx_s + 1].top) / 2.0))
         xa, xb = max(0, s.x0), min(res.shape[1], s.x1 + 1)
         # Two passes: standard 1.45*sp first (peels ledger lines cleanly from noteheads sitting on them),
         # then a 1.15*sp pass for shorter bare ledger lines (e.g. above bass staff under tenor D4/E4).
