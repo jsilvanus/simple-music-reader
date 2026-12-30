@@ -193,7 +193,7 @@ def run_mutopia(
             t_gt, b_gt = split_two_voice_track(t_sorted[1])
             gt_voices = [s_gt, a_gt, t_gt, b_gt] if (a_gt and b_gt) else [s_gt, t_gt]
 
-        res = backend.recognize(doc, RecognitionOptions(voice="satb"))
+        res = backend.recognize(doc, RecognitionOptions(voice="satb", lyrics_mode="off"))
         sc = res.score
         xml = export_musicxml(sc)
         ET.fromstring(xml)
@@ -250,7 +250,7 @@ def run_taize(taize_dir: Path, backend, debug_dir: Path | None = None) -> None:
     tot_errs = 0
     for piece_dir in pieces:
         piece = piece_dir.name
-        res = backend.recognize(Document(piece_dir / "score.png"), RecognitionOptions(voice="satb"))
+        res = backend.recognize(Document(piece_dir / "score.png"), RecognitionOptions(voice="satb", lyrics_mode="off"))
         sc = res.score
         xml = export_musicxml(sc)
         root = ET.fromstring(xml)
@@ -480,7 +480,7 @@ def run_open(open_dir: Path, backend, debug_dir: Path | None = None) -> None:
         else:
             gt_voices, meta = parse_musicxml_satb(tp)
 
-        res = backend.recognize(Document(sp), RecognitionOptions(voice="satb"))
+        res = backend.recognize(Document(sp), RecognitionOptions(voice="satb", lyrics_mode="off"))
         sc = res.score
         xml = export_musicxml(sc)
         ET.fromstring(xml)

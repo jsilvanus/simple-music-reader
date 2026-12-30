@@ -53,10 +53,12 @@ via `--sources-dir` or `$MUSIC_READER_SOURCES`). Current baselines, corpus paths
 
 ```bash
 python tools/compare_hymns.py --workers 6          # Virsikirja monophonic hymns (751 scores)
-python tools/bench_satb.py                         # Mutopia Bach SATB + Taize SATB + MusicXML 4.0
+python tools/bench_satb.py                         # satb-open (22 MusicXML) + Mutopia Bach + Taize SATB
 python tools/bench_chant.py --only gregobase,liber # GregoBase GABC (30) + 1903 Liber Usualis scans (10)
 python tools/bench_chant.py --only nikkola         # Nikkolan psalmit 4-line vs 5-line antiphons (97 pp.)
 ```
+
+Optional raster lyrics OCR can be enabled with `pip install -e ".[ocr]"` (installs `rapidocr-onnxruntime`; embedded PDF text extraction works out-of-the-box via PyMuPDF, controlled by `--lyrics-mode auto|pdf|ocr|off`).
 
 ## Conventions
 

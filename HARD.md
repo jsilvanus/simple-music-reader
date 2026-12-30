@@ -2,7 +2,7 @@
 
 All external score corpora live **outside git** under `C:\Users\jsilv\musicus-data\sources\` (override with `--sources-dir` or `$MUSIC_READER_SOURCES`). Never commit PDFs, scanned pages, or MIDIs into this repository.
 
-Baseline recorded at commit `HEAD` (`pytest -q`: `350 passed, 3 skipped`; Virsikirja baseline from `e2301c2`).
+Baseline recorded at commit `HEAD` (`pytest -q`: `365 passed, 3 skipped`; Virsikirja baseline from `e2301c2`).
 
 ## 1. Monophonic Hymns — Virsikirja (751 hymns)
 
@@ -19,19 +19,20 @@ All remaining `< 0.80` hymns produce `0` OMR errors; their similarity reflects `
 
 *(Previously `< 0.80` hymns now at `0.80+`: `virsikirja-473` `0.534 -> 0.906`, `virsikirja-908` `0.640 -> 0.875`, `virsikirja-961` `0.660 -> 0.935`, `virsikirja-952` `0.667 -> 1.000`, `virsikirja-074` `0.681 -> 1.000`, `virsikirja-955` `0.703 -> 1.000`, `virsikirja-415` `0.765 -> 1.000`, `virsikirja-979` `0.771 -> 0.844`, `virsikirja-904` `0.775 -> 0.800`, `virsikirja-514` `0.789 -> 0.80+`.)*
 
-## 2. SATB Polyphony — Mutopia Bach & Taizé
+## 2. SATB Polyphony — `satb-open` (MusicXML), Mutopia Bach & Taizé
 
 - **Corpora**:
+  - `C:\Users\jsilv\musicus-data\sources\satb-open\` — 22 public-domain SATB scores pairing PDF or scanned PNG sheet music with exact 4-voice MusicXML (`.musicxml`/`.mxl`) ground truth: 11 four-staff open-score SATB (`albert_arien_1_01` MuseScore PDF + 9 CPDL LilyPond scores + `belknap_acton_scan.png`) and 11 two-staff grand-staff SATB (8 `Chorale-Corpus` Bach chorales + 2 CPDL 2-staff scores + `bach_B001_scan.png`).
   - `C:\Users\jsilv\musicus-data\sources\mutopia-bach-satb\` — 10 public-domain Bach `.pdf` + `.mid` pairs from Mutopia Project (4-staff open score `bwv-264`, 2-staff grand-staff chorales `bwv_269`, `Nun_komm.28`, `O_Haupt_voll_Blut`, keyboard works `BWV-510/511/512/691`, plus multi-page `bach_BWV_230_Lobet_den_Herrn_alle_Heiden`, `spiritus_domini_bach`).
   - `C:\Users\jsilv\musicus-data\sources\taize\` — 4 SATB pieces (`taize-alleluia`, `taize-sfinte-dumnezeule`, `taize-bogoroditse-dievo-1`, `taize-bogoroditse-dievo-2`).
-- **Command**: `python tools/bench_satb.py`
+- **Command**: `python tools/bench_satb.py` (or `--only open`, `--only mutopia`, `--only taize`)
 - **Baseline**:
+  - **`satb-open` (22 scores vs exact MusicXML)**: Mean **`0.9884`** (4-staff **`0.9933`**, 2-staff **`0.9834`**), Key **`22/22`**, Meter **`22/22`**, Total errors **`5`** (`S=0.9939`, `A=0.9793`, `T=0.9923`, `B=0.9879`; valid MusicXML 4.0).
   - **Mutopia 4-staff open score (`bwv-264`, exact 4-track MIDI)**: `0` errors, `S=1.000 (31/31)`, `A=0.978 (44/45)`, `T=1.000 (40/40)`, `B=1.000 (33/33)` (`148/149` exact notes; valid MusicXML 4.0).
-  - **Mutopia 2-staff grand-staff chorales (`bwv_269`, `Nun_komm.28`, `O_Haupt_voll_Blut`)**: `0`, `0`, and `1` OMR error respectively (`1` total across all 4 short SATB chorales; valid MusicXML 4.0). *(Note: 2-track Mutopia MIDIs expand repeats and duplicate held notes when split by onset tick, so error counts + per-measure checks are the cleanest metric on 2-staff chorales.)*
-  - **Taizé SATB (all 4 pieces, 4 voices + valid MusicXML 4.0)**: `taize-sfinte-dumnezeule`: `0` errors; `taize-bogoroditse-dievo-1` & `-2`: `0` errors; `taize-alleluia`: `3` errors (`14` aligned bars across S/A/T/B — Alto m6 parenthesized cue note, Alto m10, Bass m4).
+  - **Mutopia 2-staff grand-staff chorales (`bwv_269`, `Nun_komm.28`, `O_Haupt_voll_Blut`)**: **`0` errors across all 4 short SATB chorales** (`Nun_komm.28` printed `4/4` meter detected; valid MusicXML 4.0). *(Note: 2-track Mutopia MIDIs expand repeats and duplicate held notes when split by onset tick, so `satb-open` MusicXML + error counts are the cleanest pitch metric on 2-staff chorales.)*
+  - **Taizé SATB (all 4 pieces, 4 voices + valid MusicXML 4.0)**: **`0` errors across all 4 pieces** (`taize-alleluia`: `0` errors; `taize-sfinte-dumnezeule`: `0` errors; `taize-bogoroditse-dievo-1` & `-2`: `0` errors).
 - **Open items**:
-  - `taize-alleluia` remaining 3 measure errors (parenthesized cue note in Alto m6, Alto m10, Bass m4).
-  - `O_Haupt_voll_Blut` remaining 1 error; multi-page choir + continuo scores (`--max-pages 0`).
+  - `satb-open` remaining 5 measure errors across 22 scores and multi-page choir + continuo scores (`--max-pages 0`).
 
 ## 3. Gregorian Chant — GregoBase, 1903 *Liber Usualis* Scans, Nikkolan psalmit
 

@@ -176,7 +176,7 @@ def run_gregobase(gb_dir: Path, backend, debug_dir: Path | None = None) -> None:
         if len(gt_midis) < 5:
             continue
         doc = Document(pdf_path)
-        res = backend.recognize(doc, RecognitionOptions(notation="auto"))
+        res = backend.recognize(doc, RecognitionOptions(notation="auto", lyrics_mode="off"))
         sc = res.score
         omr_midis = [
             e.pitch.midi for e in sc.melody.events() if e.kind == "note" and e.pitch
@@ -235,7 +235,7 @@ def run_liber_scans(lu_dir: Path, backend, debug_dir: Path | None = None) -> Non
     music_pages = 0
     for img_path in images:
         doc = Document(img_path)
-        res = backend.recognize(doc, RecognitionOptions(notation="auto"))
+        res = backend.recognize(doc, RecognitionOptions(notation="auto", lyrics_mode="off"))
         sc = res.score
         staves4 = [
             st for p in sc.pages for sys in p.systems for st in sys.staves if len(st.lines) == 4
@@ -283,7 +283,7 @@ def run_nikkola(nikkola_dir: Path, backend, debug_dir: Path | None = None) -> No
     clef_counts: Counter[tuple[str, bool]] = Counter()
     sims: list[tuple[int, float, int, int]] = []
     for pg in range(9, len(doc) + 1):
-        res = backend.recognize(doc, RecognitionOptions(pages=[pg]))
+        res = backend.recognize(doc, RecognitionOptions(pages=[pg], lyrics_mode="off"))
         s = res.score
         st4 = [st for p in s.pages for sys in p.systems for st in sys.staves if len(st.lines) == 4]
         st5 = [st for p in s.pages for sys in p.systems for st in sys.staves if len(st.lines) == 5]
@@ -327,7 +327,7 @@ def run_nikkola(nikkola_dir: Path, backend, debug_dir: Path | None = None) -> No
         for pg, sim, n5, n4 in sorted(sims, key=lambda x: x[1])[:10]:
             print(f"    p{pg:03d}: sim={sim:.3f} n_mod={n5:2d} n_chant={n4:2d}")
             if out_dbg and sim < 0.88:
-                res = backend.recognize(doc, RecognitionOptions(pages=[pg]))
+                res = backend.recognize(doc, RecognitionOptions(pages=[pg], lyrics_mode="off"))
                 imgs = annotate(res)
                 if imgs:
                     cv2.imwrite(str(out_dbg / f"p{pg:03d}.png"), imgs[0])

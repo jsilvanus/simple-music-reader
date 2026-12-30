@@ -64,7 +64,7 @@ def eval_hymn(hymn_path_str: str) -> dict:
         # Score notation via simple-music-reader
         backend = get_backend("classical")
         doc = Document(score_p)
-        res = backend.recognize(doc, RecognitionOptions())
+        res = backend.recognize(doc, RecognitionOptions(lyrics_mode="off"))
         plain_notes = [e for e in res.score.melody.events() if e.kind == "note"]
         exp_notes = [e for e in res.score.melody.expanded_events() if e.kind == "note"]
 
