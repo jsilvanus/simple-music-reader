@@ -2,7 +2,7 @@
 
 All external score corpora live **outside git** under `C:\Users\jsilv\musicus-data\sources\` (override with `--sources-dir` or `$MUSIC_READER_SOURCES`). Never commit PDFs, scanned pages, or MIDIs into this repository.
 
-Baseline recorded at commit `e2301c2` (`pytest -q`: `347 passed, 3 skipped`).
+Baseline recorded at commit `HEAD` (`pytest -q`: `350 passed, 3 skipped`; Virsikirja baseline from `e2301c2`).
 
 ## 1. Monophonic Hymns — Virsikirja (751 hymns)
 
@@ -43,10 +43,11 @@ All remaining `< 0.80` hymns produce `0` OMR errors; their similarity reflects `
   - `python tools/bench_chant.py --only gregobase,liber` (fast, ~15 s)
   - `python tools/bench_chant.py` (includes full 110-page `Nikkolan psalmit.pdf`)
 - **Baseline**:
-  - **GregoBase *Liber Usualis* (30 chants vs exact GABC)**: Mean `0.9209`, Median `0.9249`, `>= 0.90`: `25/30`, `< 0.80`: `0/30` (min `0.866`).
-  - **1903 *Liber Usualis* scans (9 music pages / 67 staves)**: Confirmed clefs `53/67 (79.1%)` (`100%` on `leaf0110`, `leaf0580`, `leaf0720`), `1746` recognized notes.
-  - **`Nikkolan psalmit.pdf` (97 paired antiphons / 247 4-line staves)**: Confirmed clefs `247/247 (100.0%)`, Mean `0.9458`, Median `0.9615`, `>= 0.95`: `57`, `>= 0.90`: `78`.
+  - **GregoBase *Liber Usualis* (30 chants vs exact GABC)**: Mean `0.9952`, Median `0.9983`, Min `0.9827`, `>= 0.90`: `30/30` (`15/30` exact `1.000`), `< 0.80`: `0/30`.
+  - **1903 *Liber Usualis* scans (9 music pages / 67 staves)**: Confirmed clefs `62/67 (92.5%)` (`62/63 = 98.4%` of physically visible clefs; `100%` on 6/9 pages), `1788` recognized notes, `leaf1080` text page: `0/0`.
+  - **`Nikkolan psalmit.pdf` (97 paired antiphons / 247 4-line staves)**: Confirmed clefs `247/247 (100.0%)`, Mean `0.9539`, Median `0.9615`, `>= 0.95`: `61`, `>= 0.90`: `85`, `< 0.85`: `3`.
 - **Open items**:
-  - Remaining `14/67` vintage 1903 scan clefs (heavy bleed-through, faded ink, ornate initial caps — needs local adaptive binarization / page-bleed suppression).
-  - Remaining ~8% GregoBase pitch delta (tight compound neumes such as climacus/torculus resupinus, horizontal episema / mora dot duration semantics).
+  - 1903 scan `leaf0165` s5 half-clipped C4 clef in dark gutter shadow (needs local illumination-normalized binarization near dark edges; the other 4 unconfirmed staves have absent/cropped clefs in the scans themselves).
+  - GregoBase remaining ~0.48% (~24 / 5,130 notes): rare 2-note vertical-column quilisma/liquescent edge cases (`gb_0075`, `gb_0600`, `gb_1000`, `gb_1700`) and deep ledger lines (`a..` in `gb_0600`).
+  - `Nikkolan psalmit` lowest 3 pages (`p062`, `p011`, `p040`, `< 0.85`).
   - Camera-phone photo robustness (perspective warp, uneven lighting, curved pages).

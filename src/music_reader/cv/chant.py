@@ -107,19 +107,61 @@ def detect_chant_clef(c: Comp, staff: Staff, sp: float) -> Optional[str]:
                 if float(c.mask[r, rx:].mean()) <= 0.20 and not c.mask[r, max(0, c.w - 2) :].any()
             )
             vintage_open = c.w <= 0.80 * sp and top_r >= 0.70 and bot_r >= 0.70 and open_rows >= 2
+            vintage_open_right = (
+                c.w <= 0.85 * sp
+                and top_r >= 0.45
+                and bot_r >= 0.45
+                and mid_r <= 0.60 * min(top_r, bot_r)
+                and right_edge_mid <= 0.15
+                and open_rows >= 3
+            )
         else:
             mid_r = 0.0
             right_edge_mid = 0.0
             vintage_open = False
+            vintage_open_right = False
         if (
             top_r >= 0.22
             and bot_r >= 0.22
             and min(top_r, bot_r) >= 0.55 * max(top_r, bot_r)
-            and ((mid_r <= 0.45 * min(top_r, bot_r) and right_edge_mid <= 0.55) or vintage_open)
+            and ((mid_r <= 0.45 * min(top_r, bot_r) and right_edge_mid <= 0.55) or vintage_open or vintage_open_right)
             and abs(pos_f - nearest_line_pos) <= 0.45
         ):
             return f"c{_snap_line_number(staff, c.cy)}"
 
+    return None
+
+
+def _trim_header_clef_candidate(c: Comp, sp: float) -> Optional[Comp]:
+    """Trim thin residual staff-line tails or page-margin hairlines from a header clef candidate."""
+    # 1. Thin horizontal residual staff-line stub sticking out to the right of a C-clef
+    if 0.95 * sp < c.w <= 3.5 * sp and 1.0 * sp <= c.h <= 2.4 * sp:
+        col_sums = c.mask.sum(axis=0)
+        thin_h = max(3, int(round(0.22 * sp)))
+        body_cols = np.nonzero(col_sums > thin_h)[0]
+        if len(body_cols) and int(body_cols[0]) <= int(0.15 * sp):
+            bx1 = int(body_cols[-1]) + 1
+            if 0.40 * sp <= bx1 <= 0.95 * sp and bx1 < c.w - int(0.25 * sp):
+                sub = c.mask[:, :bx1]
+                ys = np.nonzero(sub.any(axis=1))[0]
+                if len(ys):
+                    by0, by1 = int(ys[0]), int(ys[-1]) + 1
+                    cropped = sub[by0:by1, :]
+                    return Comp(c.id, c.x0, c.y0 + by0, c.x0 + bx1, c.y0 + by1, int(cropped.sum()), cropped)
+    # 2. Thin vertical page-border hairline attached to the top or bottom of a left-edge C-clef
+    if 0.38 * sp <= c.w <= 0.85 * sp and 1.8 * sp <= c.h <= 3.2 * sp:
+        row_sums = c.mask.sum(axis=1)
+        thin_w = max(2, int(round(0.22 * sp)))
+        body_rows = np.nonzero(row_sums > thin_w)[0]
+        if len(body_rows):
+            by0, by1 = int(body_rows[0]), int(body_rows[-1]) + 1
+            if 1.0 * sp <= by1 - by0 <= 2.1 * sp and (by0 > 0 or by1 < c.h):
+                sub = c.mask[by0:by1, :]
+                xs = np.nonzero(sub.any(axis=0))[0]
+                if len(xs):
+                    bx0, bx1 = int(xs[0]), int(xs[-1]) + 1
+                    cropped = sub[:, bx0:bx1]
+                    return Comp(c.id, c.x0 + bx0, c.y0 + by0, c.x0 + bx1, c.y0 + by1, int(cropped.sum()), cropped)
     return None
 
 
@@ -231,6 +273,8 @@ def classify_divisio(c: Comp, staff: Staff, sp: float) -> Optional[str]:
     """Classify a vertical barline on a 4-line chant staff into minima, minor, major, or finalis."""
     if c.w > 1.6 * sp or c.h < 0.65 * sp:
         return None
+    if is_diamond_head(c, sp):
+        return None
     col_sums = c.mask.sum(axis=0)
     tall_cols = col_sums >= 0.70 * c.h
     if not tall_cols.any():
@@ -271,7 +315,13 @@ def classify_divisio(c: Comp, staff: Staff, sp: float) -> Optional[str]:
         mid_y = (staff.lines[1] + staff.lines[2]) / 2.0
         if 0.85 * sp <= c.h <= 2.2 * sp and abs(c.cy - mid_y) <= 0.65 * sp:
             return "minor"
-    if 0.60 * sp <= c.h <= 1.65 * sp and abs(c.cy - staff.top) <= 0.75 * sp:
+    # A minima divisio is a thin vertical barline on the top line, never a wide diamond notehead
+    if (
+        c.w <= 0.28 * sp
+        and c.h >= 2.2 * c.w
+        and 0.60 * sp <= c.h <= 1.65 * sp
+        and abs(c.cy - staff.top) <= 0.75 * sp
+    ):
         return "minima"
     return None
 
@@ -287,8 +337,18 @@ def is_episema(c: Comp, sp: float) -> bool:
 
 
 def is_diamond_head(c: Comp, sp: float) -> bool:
-    """Rotated-square punctum inclinatum (diamond) head."""
-    if not (0.35 * sp <= c.w <= 1.35 * sp and 0.45 * sp <= c.h <= 1.35 * sp):
+    """Rotated-square punctum inclinatum (diamond) head, including diminished liquescent diamonds."""
+    # Shaved diminished diamond sitting on a staff line (left/right 1px tips erased by staff-line removal):
+    # leaves a compact solid core with tapered top and bottom rows (distinct from thin 1-2px vertical episemata).
+    if 0.21 * sp <= c.w <= 0.34 * sp and 0.48 * sp <= c.h <= 0.72 * sp:
+        extent = c.area / max(1, c.w * c.h)
+        if extent >= 0.65 and c.h >= 6:
+            top_w = int(c.mask[0, :].sum())
+            bot_w = int(c.mask[-1, :].sum())
+            mid_fill = float(c.mask[c.h // 4 : (3 * c.h) // 4, :].mean())
+            if top_w <= 0.55 * c.w and bot_w <= 0.55 * c.w and mid_fill >= 0.90:
+                return True
+    if not (0.28 * sp <= c.w <= 1.35 * sp and 0.45 * sp <= c.h <= 1.35 * sp):
         return False
     if not (0.52 <= c.w / c.h <= 1.50):
         return False
@@ -333,7 +393,17 @@ def is_hollow_square(c: Comp, sp: float) -> bool:
     return False
 
 
-def _split_staircase_blob(c: Comp, x: int, y: int, w: int, h: int, blob: np.ndarray, pad: int, sp: float) -> Optional[list[Head]]:
+def _split_staircase_blob(
+    c: Comp,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    blob: np.ndarray,
+    pad: int,
+    sp: float,
+    ribbon_boxes: Optional[list[tuple[float, float, float, float]]] = None,
+) -> Optional[list[Head]]:
     """Split merged horizontal/stepwise square-head chains (clivis, 3-note torculus, 4-note compounds, bistropha)."""
     # 1. Wide multi-head horizontal chain (e.g. 3-note stepwise torculus w ~ 1.5*sp, 4-note compounds, tristropha)
     if 1.18 * sp <= w <= 3.6 * sp and 0.45 * sp <= h <= 1.8 * sp:
@@ -357,14 +427,56 @@ def _split_staircase_blob(c: Comp, x: int, y: int, w: int, h: int, blob: np.ndar
             ink = float(sub[by0:by1, int(xs.min()) : int(xs.max()) + 1].mean())
             heads.append(Head(cx, cy, c.x0 + x + bx0 - pad, c.y0 + y + by0 - pad, c.x0 + x + bx1 - pad, c.y0 + y + by1 - pad, ink, False))
         if len(heads) >= 2:
+            def _is_descending_ribbon(seq: list[Head]) -> bool:
+                if len(seq) < 3:
+                    return False
+                dy = seq[-1].cy - seq[0].cy
+                if dy < 0.24 * sp:
+                    return False
+                if not all(seq[t + 1].cy >= seq[t].cy - 0.08 * sp for t in range(len(seq) - 1)):
+                    return False
+                # Smooth linear diagonal ribbon (not a discrete vertical step + flat plateau)
+                dx = max(1e-3, seq[-1].cx - seq[0].cx)
+                for mid_h in seq[1:-1]:
+                    frac = (mid_h.cx - seq[0].cx) / dx
+                    y_interp = seq[0].cy + frac * dy
+                    if abs(mid_h.cy - y_interp) > 0.18 * sp:
+                        return False
+                return True
+
+            def _ribbon_endpoints(seq: list[Head], xs_start: int, xs_end: int) -> list[Head]:
+                # Measure start/end pitches near the outer quarters of the diagonal ribbon so
+                # the downward slope of the first slice does not drag the start pitch down.
+                rw = max(1, xs_end - xs_start)
+                q = max(2, int(round(0.22 * rw)))
+                h_start, h_end = seq[0], seq[-1]
+                ys_l = np.nonzero(blob[:, xs_start : min(xs_end, xs_start + q)])[0]
+                ys_r = np.nonzero(blob[:, max(xs_start, xs_end - q) : xs_end])[0]
+                if len(ys_l):
+                    cy_l = c.y0 + y + float(ys_l.mean()) - pad
+                    h_start = Head(h_start.cx, cy_l, h_start.x0, h_start.y0, h_start.x1, h_start.y1, h_start.ink, False)
+                if len(ys_r):
+                    cy_r = c.y0 + y + float(ys_r.mean()) - pad
+                    h_end = Head(h_end.cx, cy_r, h_end.x0, h_end.y0, h_end.x1, h_end.y1, h_end.ink, False)
+                return [h_start, h_end]
+
             # A monotonically descending thick diagonal blob is a 2-note porrectus ribbon
             # (start pitch -> end pitch), NOT 3-4 separate puncta.
+            if _is_descending_ribbon(heads):
+                if ribbon_boxes is not None:
+                    ribbon_boxes.append((c.x0 + x - pad, c.y0 + y - pad, c.x0 + x + w - pad, c.y0 + y + h - pad))
+                return _ribbon_endpoints(heads, 0, w)
+            # An ascending note followed by a 3-slice descending diagonal ribbon (e.g. torculus
+            # resupinus / pes + porrectus such as ghgh, gihi, f!hgh): collapse the ribbon suffix to 2 notes.
             if (
-                len(heads) >= 3
-                and heads[-1].cy - heads[0].cy >= 0.35 * sp
-                and all(heads[t + 1].cy >= heads[t].cy - 0.12 * sp for t in range(len(heads) - 1))
+                len(heads) == 4
+                and heads[1].cy <= heads[0].cy - 0.15 * sp
+                and _is_descending_ribbon(heads[1:])
             ):
-                return [heads[0], heads[-1]]
+                xs_rib0 = int(round(w / 4.0))
+                if ribbon_boxes is not None:
+                    ribbon_boxes.append((c.x0 + x + xs_rib0 - pad, c.y0 + y - pad, c.x0 + x + w - pad, c.y0 + y + h - pad))
+                return [heads[0]] + _ribbon_endpoints(heads[1:], xs_rib0, w)
             # Accept if vertical pitch steps occur (torculus/scandicus/clivis) OR width clearly holds multiple puncta
             y_span = max(hh.cy for hh in heads) - min(hh.cy for hh in heads)
             if y_span >= 0.30 * sp or w >= 1.30 * sp:
@@ -399,29 +511,54 @@ def _split_staircase_blob(c: Comp, x: int, y: int, w: int, h: int, blob: np.ndar
     return heads
 
 
-def _find_liquescent_subhead(c: Comp, h0: Head, sp: float) -> Optional[Head]:
-    """Find a smaller secondary liquescent head (epiphonus above / cephalicus below) in a tall narrow neume."""
-    if not (1.05 * sp <= c.h <= 2.6 * sp and c.w <= 0.90 * sp):
+def _find_liquescent_subhead(c: Comp, existing: list[Head], sp: float) -> Optional[Head]:
+    """Find a smaller secondary liquescent head (epiphonus/cephalicus/torculus liquescens) in a neume."""
+    if not existing:
+        return None
+    if len(existing) == 1:
+        if not (1.05 * sp <= c.h <= 2.6 * sp and c.w <= 0.90 * sp):
+            return None
+    elif len(existing) == 2:
+        if not (1.05 * sp <= c.h <= 2.6 * sp and c.w <= 1.35 * sp):
+            return None
+    else:
         return None
     rem = c.mask.copy()
-    ry0 = max(0, int(np.floor(h0.y0 - c.y0)) - 1)
-    ry1 = min(c.h, int(np.ceil(h0.y1 - c.y0)) + 1)
-    rem[ry0:ry1, :] = False
+    for eh in existing:
+        rx0 = max(0, int(np.floor(eh.x0 - c.x0)) - 1)
+        rx1 = min(c.w, int(np.ceil(eh.x1 - c.x0)) + 1)
+        ry0 = max(0, int(np.floor(eh.y0 - c.y0)) - 1)
+        ry1 = min(c.h, int(np.ceil(eh.y1 - c.y0)) + 1)
+        if len(existing) == 1:
+            rem[ry0:ry1, :] = False
+        else:
+            rem[ry0:ry1, rx0:rx1] = False
     if int(rem.sum()) < max(8, int(0.06 * sp * sp)):
         return None
     pad = 2
     rm = np.pad(rem.astype(np.uint8) * 255, pad)
     d_liq = max(2, int(round(0.24 * sp)))
-    opened = cv2.morphologyEx(rm, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (d_liq, d_liq)))
+    k_liq = cv2.getStructuringElement(cv2.MORPH_RECT, (d_liq, d_liq))
+    opened = cv2.dilate(
+        cv2.erode(rm, k_liq, anchor=(d_liq // 2, d_liq // 2)),
+        k_liq,
+        anchor=((d_liq - 1) // 2, (d_liq - 1) // 2),
+    )
     n, lab, stats, cents = cv2.connectedComponentsWithStats(opened, connectivity=4)
+    ref_h = max(existing, key=lambda h: h.cx)
     best: Optional[Head] = None
     best_area = 0
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in stats[i])
         if not (0.22 * sp <= w <= 0.65 * sp and 0.28 * sp <= h <= 0.70 * sp and a >= 0.06 * sp * sp):
             continue
+        cx = c.x0 + float(cents[i][0]) - pad
         cy = c.y0 + float(cents[i][1]) - pad
-        if abs(cy - h0.cy) < 0.45 * sp:
+        if abs(cy - ref_h.cy) < 0.45 * sp:
+            continue
+        if len(existing) == 2 and cx < ref_h.cx - 0.15 * sp:
+            continue
+        if any(abs(cx - eh.cx) < 0.30 * sp and abs(cy - eh.cy) < 0.40 * sp for eh in existing):
             continue
         ink = float((rm[lab == i] > 0).mean())
         if ink < 0.65:
@@ -429,7 +566,7 @@ def _find_liquescent_subhead(c: Comp, h0: Head, sp: float) -> Optional[Head]:
         if a > best_area:
             best_area = a
             best = Head(
-                c.x0 + float(cents[i][0]) - pad,
+                cx,
                 cy,
                 c.x0 + x - pad,
                 c.y0 + y - pad,
@@ -457,11 +594,11 @@ def _split_podatus_blob(c: Comp, x: int, y: int, w: int, h: int, m: np.ndarray, 
     return [(bot_head, "podatus"), (top_head, "podatus")]
 
 
-def _col_thick_run_center(col: np.ndarray, min_len: int) -> Optional[float]:
-    """Return the vertical center of the longest vertical ink run in a column if >= min_len."""
+def _col_thick_run_span(col: np.ndarray, min_len: int, max_len: Optional[int] = None) -> Optional[tuple[int, int]]:
+    """Return (r0, r1_exclusive) of the longest vertical ink run in a column if >= min_len (and <= max_len)."""
     h = len(col)
     best_len = 0
-    best_mid = 0.0
+    best_span = (0, 0)
     r = 0
     while r < h:
         if col[r]:
@@ -470,10 +607,22 @@ def _col_thick_run_center(col: np.ndarray, min_len: int) -> Optional[float]:
                 r += 1
             if r - r0 > best_len:
                 best_len = r - r0
-                best_mid = (r0 + r - 1) / 2.0
+                best_span = (r0, r)
         else:
             r += 1
-    return best_mid if best_len >= min_len else None
+    if best_len < min_len:
+        return None
+    if max_len is not None and best_len > max_len:
+        return None
+    return best_span
+
+
+def _col_thick_run_center(col: np.ndarray, min_len: int, max_len: Optional[int] = None) -> Optional[float]:
+    """Return the vertical center of the longest vertical ink run in a column if >= min_len (and <= max_len)."""
+    span = _col_thick_run_span(col, min_len, max_len=max_len)
+    if span is None:
+        return None
+    return (span[0] + span[1] - 1) / 2.0
 
 
 def _extract_descending_ribbon(c: Comp, x_end: int, sp: float) -> Optional[list[tuple[Head, str]]]:
@@ -486,16 +635,33 @@ def _extract_descending_ribbon(c: Comp, x_end: int, sp: float) -> Optional[list[
         return None
     m = c.mask[:, :x_end]
     min_run = max(3, int(round(0.25 * sp)))
-    centers: list[tuple[int, float]] = []
-    for x in range(x_end):
-        yc = _col_thick_run_center(m[:, x], min_run)
-        if yc is not None:
-            centers.append((x, yc))
-    if len(centers) < max(5, int(0.55 * x_end)):
+    max_run = max(min_run + 2, int(round(0.85 * sp)))
+    # Skip the thin vertical descending entry stem at the leftmost edge of a porrectus ribbon
+    # so the stem does not pull the first note's vertical center downward.
+    x_start = min(max(0, x_end - 6), max(2, int(round(0.08 * x_end))))
+    spans: list[tuple[int, int, int]] = []
+    for x in range(x_start, x_end):
+        spn = _col_thick_run_span(m[:, x], min_run, max_len=max_run)
+        if spn is None:
+            spn = _col_thick_run_span(m[:, x], min_run)
+        if spn is not None:
+            spans.append((x, spn[0], spn[1]))
+    if len(spans) < max(5, int(0.50 * (x_end - x_start))):
         return None
-    left_pts = centers[: max(1, len(centers) // 4)]
+    # Median vertical ribbon thickness from the interior columns (immune to entry stem / staff-line merge)
+    mid_spans = spans[len(spans) // 4 : max(len(spans) // 4 + 1, (3 * len(spans)) // 4)]
+    t_med = float(np.median([r1 - r0 for _, r0, r1 in mid_spans]))
+    centers = [(x, (r0 + r1 - 1) / 2.0) for x, r0, r1 in spans]
+    left_spans = spans[: max(1, len(spans) // 4)]
     right_pts = centers[-max(1, len(centers) // 4) :]
-    x_l, yl = min(left_pts, key=lambda p: p[1])
+    # For the start pitch on the left, use top-of-ribbon + t_med/2 when a hanging staff-line or
+    # entry tail stretches the run downward beyond 1.25 * t_med.
+    best_l = min(left_spans, key=lambda s: s[1])
+    x_l = best_l[0]
+    if best_l[2] - best_l[1] > 1.25 * t_med:
+        yl = best_l[1] + (t_med - 1.0) / 2.0
+    else:
+        yl = (best_l[1] + best_l[2] - 1) / 2.0
     x_r, yr = max(right_pts, key=lambda p: p[1])
     if x_r - x_l < 0.65 * sp or yr - yl < 0.40 * sp:
         return None
@@ -556,7 +722,12 @@ def _detect_porrectus(c: Comp, sp: float) -> Optional[list[tuple[Head, str]]]:
     ]
 
 
-def _find_quilisma_heads(c: Comp, existing: list[Head], sp: float) -> list[Head]:
+def _find_quilisma_heads(
+    c: Comp,
+    existing: list[Head],
+    sp: float,
+    exclude_boxes: Optional[list[tuple[float, float, float, float]]] = None,
+) -> list[Head]:
     """Recover jagged quilisma noteheads eroded by the square kernel (inside a neume or standalone)."""
     if not (0.35 * sp <= c.w <= 3.5 * sp and 0.35 * sp <= c.h <= 3.5 * sp):
         return []
@@ -567,6 +738,13 @@ def _find_quilisma_heads(c: Comp, existing: list[Head], sp: float) -> list[Head]
         y0 = max(0, int(np.floor(h.y0 - c.y0)) - 1)
         y1 = min(c.h, int(np.ceil(h.y1 - c.y0)) + 1)
         rem[y0:y1, x0:x1] = False
+    if exclude_boxes:
+        for bx0, by0, bx1, by1 in exclude_boxes:
+            x0 = max(0, int(np.floor(bx0 - c.x0)) - 1)
+            x1 = min(c.w, int(np.ceil(bx1 - c.x0)) + 1)
+            y0 = max(0, int(np.floor(by0 - c.y0)) - 1)
+            y1 = min(c.h, int(np.ceil(by1 - c.y0)) + 1)
+            rem[y0:y1, x0:x1] = False
     if int(rem.sum()) < max(12, int(0.08 * sp * sp)):
         return []
     pad = 3
@@ -612,6 +790,33 @@ def _classify_chant_accidental(c: Comp, sp: float, holes: Optional[list[Head]]) 
             bot_r_mean = float(bot_r.mean()) if bot_r.size else 0.0
             if left_run >= 0.70 * c.h and top_r_mean <= 0.05 and 0.20 <= bot_r_mean <= 0.75:
                 acc = "b"
+        # Compact Gregorian chant natural: top-left ascending stem, bottom-right descending stem,
+        # empty top-right & bottom-left quadrants, and middle crossbar box.
+        if acc is None and 1.15 * sp <= c.h <= 2.6 * sp and 0.28 * sp <= c.w <= 0.85 * sp:
+            fill = c.area / max(1, c.w * c.h)
+            if 0.25 <= fill <= 0.68:
+                lw = max(1, int(0.35 * c.w))
+                rw = max(1, int(0.35 * c.w))
+                th = max(2, int(0.22 * c.h))
+                bh = max(2, int(0.22 * c.h))
+                top_l = float(c.mask[:th, :lw].mean())
+                top_r = float(c.mask[:th, lw:].mean()) if c.w > lw else 1.0
+                bot_l = float(c.mask[-bh:, : c.w - rw].mean()) if c.w > rw else 1.0
+                bot_r = float(c.mask[-bh:, -rw:].mean())
+                left_run = max(longest_run(c.mask[: int(0.80 * c.h), x]) for x in range(lw))
+                right_run = max(longest_run(c.mask[int(0.20 * c.h) :, x]) for x in range(c.w - rw, c.w))
+                mid_box = c.mask[th : c.h - bh, :]
+                mid_cov = float(mid_box.any(axis=0).mean()) if mid_box.size else 0.0
+                if (
+                    top_l >= 0.35
+                    and top_r <= 0.08
+                    and bot_r >= 0.35
+                    and bot_l <= 0.08
+                    and left_run >= 0.50 * c.h
+                    and right_run >= 0.50 * c.h
+                    and mid_cov >= 0.90
+                ):
+                    acc = "n"
     if acc not in ("b", "n"):
         return None
     if find_chant_heads(c, sp):
@@ -642,16 +847,22 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
 
     raw_heads: list[Head] = []
     podatus_pairs: list[tuple[Head, str]] = []
+    ribbon_boxes: list[tuple[float, float, float, float]] = []
+    used_staircase = False
+    n_head_blobs = 0
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in stats[i])
         if 1.45 * sp <= h <= 3.0 * sp and 0.45 * sp <= w <= 1.5 * sp and a >= 0.7 * sp * sp:
             podatus_pairs.extend(_split_podatus_blob(c, x, y, w, h, m, pad, sp))
+            n_head_blobs += 1
             continue
         if not (0.11 * sp * sp <= a <= 3.6 * sp * sp and 0.32 * sp <= w <= 3.6 * sp and 0.32 * sp <= h <= 1.8 * sp):
             continue
-        stair = _split_staircase_blob(c, x, y, w, h, lab[y : y + h, x : x + w] == i, pad, sp)
+        stair = _split_staircase_blob(c, x, y, w, h, lab[y : y + h, x : x + w] == i, pad, sp, ribbon_boxes=ribbon_boxes)
         if stair is not None:
             raw_heads.extend(stair)
+            used_staircase = True
+            n_head_blobs += 1
             continue
         if not (a <= 2.2 * sp * sp and w <= 1.6 * sp and h <= 1.5 * sp):
             continue
@@ -666,14 +877,21 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
             ink,
             False,
         ))
+        n_head_blobs += 1
 
-    if len(raw_heads) + len(podatus_pairs) < 3:
+    # A 3-note porrectus has a wide continuous descending diagonal ribbon that _split_staircase_blob
+    # can slice into 4+ fake puncta; prefer _detect_porrectus when <=2 blobs survived opening
+    # (never override a 3+ discrete-head neume such as h.f!gwh!iv).
+    if (len(raw_heads) + len(podatus_pairs) < 3) or (
+        not podatus_pairs and used_staircase and n_head_blobs <= 2 and c.w <= 2.35 * sp
+    ):
         porrectus = _detect_porrectus(c, sp)
         if porrectus is not None:
             return porrectus
 
     # Check for a descending porrectus ribbon left of detected right-side heads (e.g. 4-note porrectus flexus)
     # or a standalone 2-note descending diagonal ribbon when no square heads survived opening.
+    ribbon_extracted = False
     if c.w >= 1.25 * sp and c.h >= 0.85 * sp:
         if raw_heads:
             min_hx = min(int(np.floor(h.x0 - c.x0)) for h in raw_heads)
@@ -681,14 +899,19 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
                 ribbon = _extract_descending_ribbon(c, min_hx, sp)
                 if ribbon is not None:
                     raw_heads.extend(h for h, _ in ribbon)
+                    ribbon_boxes.append((c.x0, c.y0, c.x0 + min_hx, c.y1))
+                    ribbon_extracted = True
         elif not podatus_pairs:
             ribbon = _extract_descending_ribbon(c, c.w, sp)
             if ribbon is not None:
                 return ribbon
 
-    # Recover any jagged quilisma noteheads eroded by the square opening (e.g. quilisma-pes)
-    if raw_heads and c.w >= 0.85 * sp:
-        q_heads = _find_quilisma_heads(c, raw_heads + [h for h, _ in podatus_pairs], sp)
+    # Recover any jagged quilisma noteheads eroded by the square opening (e.g. quilisma-pes);
+    # mask out collapsed porrectus ribbon regions so the ribbon interior is never double-counted.
+    if raw_heads and not ribbon_extracted and c.w >= 0.85 * sp:
+        q_heads = _find_quilisma_heads(
+            c, raw_heads + [h for h, _ in podatus_pairs], sp, exclude_boxes=ribbon_boxes or None
+        )
         if q_heads:
             raw_heads.extend(q_heads)
 
@@ -708,7 +931,7 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
 
     if len(raw_heads) == 1:
         h0 = raw_heads[0]
-        liq = _find_liquescent_subhead(c, h0, sp)
+        liq = _find_liquescent_subhead(c, [h0], sp)
         if liq is not None:
             if liq.cy < h0.cy:
                 return [(h0, "epiphonus"), (liq, "epiphonus")]
@@ -720,25 +943,31 @@ def find_chant_heads(c: Comp, sp: float) -> list[tuple[Head, str]]:
         h0, h1 = sorted(raw_heads, key=lambda h: (h.cx, -h.cy))
         # Strictly vertically aligned -> podatus (lower pitch first, then upper);
         # side-by-side upper-left to lower-right (~0.5*sp horizontal offset) is a clivis!
-        if abs(h0.cx - h1.cx) <= 0.28 * sp and abs(h0.cy - h1.cy) >= 0.65 * sp:
+        # Note: a 1-step podatus (adjacent line/space) has |dy| ~ 0.50*sp.
+        if abs(h0.cx - h1.cx) <= 0.28 * sp and abs(h0.cy - h1.cy) >= 0.35 * sp:
             lower, upper = (h0, h1) if h0.cy > h1.cy else (h1, h0)
-            return [(lower, "podatus"), (upper, "podatus")]
-        # Upper-left to lower-right -> clivis (upper pitch first, then lower)
-        if h0.cy < h1.cy and h0.cx < h1.cx:
-            return [(h0, "clivis"), (h1, "clivis")]
-        # Lower-left to upper-right -> podatus
-        if h0.cy > h1.cy and h0.cx < h1.cx:
-            return [(h0, "podatus"), (h1, "podatus")]
-        return [(h0, "punctum"), (h1, "punctum")]
+            base_pair = [(lower, "podatus"), (upper, "podatus")]
+        elif h0.cy < h1.cy and h0.cx < h1.cx:
+            base_pair = [(h0, "clivis"), (h1, "clivis")]
+        elif h0.cy > h1.cy and h0.cx < h1.cx:
+            base_pair = [(h0, "podatus"), (h1, "podatus")]
+        else:
+            base_pair = [(h0, "punctum"), (h1, "punctum")]
+        liq = _find_liquescent_subhead(c, [base_pair[0][0], base_pair[1][0]], sp)
+        if liq is not None:
+            # A trailing liquescent ornament on a 2-head neume (torculus/scandicus liquescens)
+            # always sounds last (never swapped before its preceding upper head).
+            return [base_pair[0], base_pair[1], (liq, "liquescent")]
+        return base_pair
 
     if len(raw_heads) > 2:
-        # Sort left-to-right; within a narrow vertical column (<= 0.25*sp) order lower pitch before upper (podatus/quilisma-pes)
+        # Sort left-to-right; within a narrow vertical column (<= 0.28*sp) order lower pitch before upper (podatus/quilisma-pes)
         raw_heads.sort(key=lambda h: h.cx)
         ordered: list[Head] = []
         i = 0
         while i < len(raw_heads):
             j = i + 1
-            while j < len(raw_heads) and raw_heads[j].cx - raw_heads[i].cx <= 0.25 * sp:
+            while j < len(raw_heads) and raw_heads[j].cx - raw_heads[i].cx <= 0.28 * sp:
                 j += 1
             col_grp = sorted(raw_heads[i:j], key=lambda h: -h.cy)
             ordered.extend(col_grp)
@@ -777,11 +1006,14 @@ def is_custos(c: Comp, staff: Staff, sp: float, after_final_divisio: bool, is_la
     """Return True if component is a guide note (custos) at the right end of the staff."""
     if c.cx < staff.x1 - 3.5 * sp:
         return False
+    if not (staff.top - 2.0 * sp <= c.cy <= staff.bottom + 2.0 * sp):
+        return False
+    if not is_last_on_staff or c.w > 0.90 * sp:
+        return False
     if after_final_divisio:
         return True
-    # Without a preceding finalis, only the rightmost component at the very end of the staff is a custos
-    # (prevents eating the last real neume before the actual custos).
-    if is_last_on_staff and c.x1 >= staff.x1 - 1.2 * sp and c.w <= 0.90 * sp and c.h >= 0.85 * sp:
+    # Without a preceding finalis, only a stemmed guide note at the very right end of the staff is a custos
+    if c.x1 >= staff.x1 - 1.2 * sp and c.h >= 0.85 * sp:
         return True
     return False
 
@@ -821,6 +1053,15 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             header_used.add(idx)
             _mark(res, "clef", c.bbox, clef)
             break
+        trimmed = _trim_header_clef_candidate(c, sp)
+        if trimmed is not None:
+            clef = detect_chant_clef(trimmed, staff, sp)
+            if clef is not None:
+                res.clef = clef
+                res.clef_confirmed = True
+                header_used.add(idx)
+                _mark(res, "clef", trimmed.bbox, clef)
+                break
         split_do = _try_split_do_clef(comps, idx, staff, sp)
         if split_do is not None:
             res.clef, used_idxs = split_do
@@ -836,7 +1077,6 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
     # 2. Pre-scan divisiones and hollow square reciting tones
     divisio_map: dict[int, str] = {}
     hollow_sq_indices: set[int] = set()
-    last_major_x: Optional[float] = None
     for idx, c in enumerate(comps):
         if idx in header_used:
             continue
@@ -846,8 +1086,6 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
         div = classify_divisio(c, staff, sp)
         if div is not None:
             divisio_map[idx] = div
-            if div in ("major", "finalis"):
-                last_major_x = max(last_major_x or -1e9, c.x1)
 
     # Merge adjacent major barlines into finalis, and drop minor/minima pairs that are
     # actually the left/right vertical walls of a hollow breve/reciting tone (|□|).
@@ -875,6 +1113,11 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
                     del divisio_map[b_idx]
                     merged_skip.add(a_idx)
                     merged_skip.add(b_idx)
+
+    last_finalis_x: Optional[float] = None
+    for idx, div in divisio_map.items():
+        if idx not in merged_skip and div == "finalis":
+            last_finalis_x = max(last_finalis_x or -1e9, comps[idx].x1)
 
     # Pre-compute rightmost in-staff symbol x so is_custos never eats a real neume standing before the custos
     rightmost_in_staff_idx = -1
@@ -954,8 +1197,11 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             _mark(res, "clef", c.bbox, clef_name)
             continue
 
-        # Mora dot (small round dot; do not eat larger square punctums)
-        if c.area <= 0.18 * sp * sp and _is_dot(c, sp):
+        # Mora dot (small round dot; do not eat larger square punctums or sharp-tipped diminished diamonds)
+        is_sharp_diamond = is_diamond_head(c, sp) and (
+            c.area / max(1, c.w * c.h) <= 0.62 or c.w <= 0.34 * sp
+        )
+        if c.area <= 0.18 * sp * sp and _is_dot(c, sp) and not is_sharp_diamond:
             dots.append(c)
             continue
 
@@ -984,7 +1230,7 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             continue
 
         # Custos at right end of staff
-        after_div = last_major_x is not None and c.x0 > last_major_x
+        after_div = last_finalis_x is not None and c.x0 > last_finalis_x
         if is_custos(c, staff, sp, after_div, is_last_on_staff=(idx == rightmost_in_staff_idx)):
             _mark(res, "custos", c.bbox, "custos")
             continue
@@ -994,6 +1240,7 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
         if not heads:
             continue
 
+        prev_x = -1e9
         for h, kind in heads:
             pos_pair = _staff_pos(staff, h, ledgers, res)
             if pos_pair is None:
@@ -1004,9 +1251,13 @@ def analyze_chant_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], 
             if pending_acc is not None and pos == pending_acc[1]:
                 acc_for_note = pending_acc[0]
                 pending_acc = None
+            # Preserve within-component pitch ordering (e.g. lower-before-upper podatus / quilisma-pes)
+            # even when the upper head's centroid lies fractionally left of the lower head.
+            item_x = max(h.cx, prev_x + 1e-3)
+            prev_x = item_x
             it = Item(
                 "note",
-                h.cx,
+                item_x,
                 (int(h.x0), int(h.y0), int(h.x1), int(h.y1)),
                 conf,
                 c.id,

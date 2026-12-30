@@ -883,3 +883,165 @@ def test_stepwise_torculus_porrectus_flexus_split_c_clef_and_pre_clef_skip():
     assert sr.clef == "c4" and sr.clef_confirmed is True
     notes = [it for it in sr.items if it.kind == "note"]
     assert len(notes) == 1 and notes[0].pos == 6
+
+
+def test_podatus_order_preserved_custos_after_major_divisio_and_compact_natural():
+    sp = 16.0
+    lines = [70.0, 86.0, 102.0, 118.0]
+    staff = cvstaff.Staff(lines, 50, 560, sp, 1.5, n_lines=4)
+
+    # Header c4 clef on lines[0] (y=70)
+    cm = np.zeros((24, 9), dtype=bool)
+    cm[:, 0:2] = True
+    cm[0:8, :] = True
+    cm[16:24, :] = True
+    c4_clef = cvsym.Comp(1, 54, 58, 63, 82, int(cm.sum()), cm)
+
+    # 1. Quilisma-pes where upper head centroid lies fractionally LEFT of the lower quilisma:
+    #    analyze_chant_staff's final x-sort must NEVER reverse (lower -> upper).
+    qm = np.zeros((28, 18), dtype=bool)
+    qm[19:28, 0:9] = True   # A3 (pos=4)
+    qm[0:9, 8:17] = True    # C4 (pos=6, slightly left of quilisma at cols 10..17!)
+    qm[12:17, 10:17] = True
+    qm[11, 11] = qm[11, 14] = qm[11, 16] = True
+    qm[17, 10] = qm[17, 13] = qm[17, 15] = True
+    qpes = cvsym.Comp(2, 120, 66, 138, 94, int(qm.sum()), qm)
+
+    # 2. Compact Gregorian natural (w=0.38*sp, h=1.62*sp) on B3 (pos=5) cancelling a prior B-flat
+    bm = np.zeros((19, 8), dtype=bool)
+    bm[:, 0] = True
+    bm[10:19, 1:8] = True
+    bm[12:17, 2:6] = False
+    flat_b3 = cvsym.Comp(3, 180, 65, 188, 84, int(bm.sum()), bm)
+    p_bb3 = cvsym.Comp(4, 200, 74, 209, 83, 81, np.ones((9, 9), dtype=bool))
+
+    nm = np.zeros((26, 6), dtype=bool)
+    nm[0:19, 0] = True       # left stem extending upward
+    nm[7:26, 4:6] = True     # right stem extending downward
+    nm[7:10, :] = True       # upper crossbar
+    nm[16:19, :] = True      # lower crossbar
+    nat_b3 = cvsym.Comp(5, 240, 65, 246, 91, int(nm.sum()), nm)
+    p_b3 = cvsym.Comp(6, 260, 74, 269, 83, 81, np.ones((9, 9), dtype=bool))
+
+    # 3. Mid-staff major divisio followed by a real trailing punctum (inside last 3.5*sp!) + final custos
+    maj = cvsym.Comp(7, 340, 70, 342, 118, 96, np.ones((48, 2), dtype=bool))
+    last_real = cvsym.Comp(8, 520, 82, 529, 91, 81, np.ones((9, 9), dtype=bool))  # A3
+    cust_m = np.zeros((24, 4), dtype=bool)
+    cust_m[10:18, :] = True
+    cust_m[0:18, 3] = True
+    cust = cvsym.Comp(9, 554, 72, 558, 96, int(cust_m.sum()), cust_m)
+
+    sr = cvchant.analyze_chant_staff(
+        staff, [c4_clef, qpes, flat_b3, p_bb3, nat_b3, p_b3, maj, last_real, cust], [], 1, 0
+    )
+    voice = build_voice([(sr, 1, 0)], KeySignature(), [])
+    notes = list(voice.events())
+    # qpes strictly ascending (A3, B3, C4), then Bb3, then B3 natural, then A3 after major divisio (custos excluded)
+    assert [str(n.pitch) for n in notes] == ["A3", "B3", "C4", "Bb3", "B3", "A3"]
+
+
+def test_porrectus_ribbon_not_over_split_top_line_diamond_not_minima_and_torculus_liquescens():
+    sp = 16.0
+    lines = [70.0, 86.0, 102.0, 118.0]
+    staff = cvstaff.Staff(lines, 50, 540, sp, 1.5, n_lines=4)
+
+    # 1. Wide 3-note porrectus (w=1.69*sp) whose descending diagonal ribbon survives opening as 1 wide blob:
+    #    must produce 3 notes (H, L, H), NOT 4 staircase slices.
+    pm = np.zeros((26, 27), dtype=bool)
+    for x in range(18):
+        y0 = int(round(3 + 0.50 * x))
+        pm[y0 : y0 + 7, x] = True
+    pm[4:19, 17:19] = True
+    pm[2:10, 19:27] = True
+    porr_c = cvsym.Comp(1, 120, 72, 147, 98, int(pm.sum()), pm)
+    porr_h = cvchant.find_chant_heads(porr_c, sp)
+    assert len(porr_h) == 3
+    assert porr_h[0][0].cy < porr_h[1][0].cy and porr_h[2][0].cy < porr_h[1][0].cy
+
+    # 2. 4-note pes + porrectus (ghgh): lower left head + 1-step descending diagonal ribbon + upper right head
+    #    must produce exactly 4 heads (no spurious 5th head from _find_quilisma_heads inside the ribbon).
+    gm = np.zeros((22, 36), dtype=bool)
+    gm[12:20, 0:8] = True    # 1st note (low)
+    gm[8:14, 7:9] = True     # thin connecting stem
+    for x in range(9, 34):
+        y0 = int(round(5 + 0.32 * (x - 9)))
+        gm[y0 : y0 + 7, x] = True
+    gm[0:8, 27:36] = True    # 4th note (high, above the right end of the ribbon)
+    gm[8:14, 34:36] = True   # right ascending connector stem
+    ghgh_c = cvsym.Comp(2, 180, 74, 216, 96, int(gm.sum()), gm)
+    ghgh_h = cvchant.find_chant_heads(ghgh_c, sp)
+    assert len(ghgh_h) == 4
+
+    # 3. Top-line diamond (w=0.41*sp, h=0.76*sp, fill~0.70) must NOT be misclassified as a minima divisio.
+    dm = np.zeros((13, 7), dtype=bool)
+    dm[0:2, 2:5] = True
+    dm[2:11, 0:7] = True
+    dm[11:13, 2:5] = True
+    top_dia = cvsym.Comp(3, 240, 64, 247, 77, int(dm.sum()), dm)
+    assert cvchant.classify_divisio(top_dia, staff, sp) is None
+
+    # 4. Shaved diminished diamond sitting on a staff line (w=0.25*sp, h=0.62*sp, tapered top/bottom)
+    sm = np.zeros((10, 4), dtype=bool)
+    sm[0, 1] = True
+    sm[1, 0:3] = True
+    sm[2:8, :] = True
+    sm[8, 1:3] = True
+    sm[9, 2] = True
+    shaved_dia = cvsym.Comp(4, 270, 97, 274, 107, int(sm.sum()), sm)
+    assert cvchant.is_diamond_head(shaved_dia, sp) is True
+
+    # 5. 3-note torculus liquescens (low, high, small 0.25*sp trailing liquescent below high):
+    #    trailing liquescent must stay LAST (not swapped before the upper head).
+    lm = np.zeros((24, 19), dtype=bool)
+    lm[12:20, 0:8] = True     # lower left head
+    lm[2:10, 9:17] = True     # upper right head
+    lm[10:18, 17:19] = True   # descending liquescent tail
+    lm[15:21, 15:19] = True   # small 4x6 trailing liquescent subhead
+    tl_c = cvsym.Comp(5, 310, 70, 329, 94, int(lm.sum()), lm)
+    tl_h = cvchant.find_chant_heads(tl_c, sp)
+    assert len(tl_h) == 3
+    assert tl_h[0][0].cy > tl_h[1][0].cy and tl_h[2][0].cy > tl_h[1][0].cy
+
+
+def test_vintage_clef_trimming_open_right_and_curved_4line_staff_extent():
+    sp = 24.0
+    lines = [100.0, 124.0, 148.0, 172.0]
+    staff = cvstaff.Staff(lines, 100, 900, sp, 3.0, n_lines=4)
+
+    # 1. Vintage C3 clef with thin horizontal residual staff-line tail extending right (w=1.8*sp)
+    tm = np.zeros((40, 44), dtype=bool)
+    tm[:, 0:4] = True
+    tm[0:14, 0:12] = True
+    tm[26:40, 0:12] = True
+    tm[19:21, 0:44] = True  # thin 2px residual staff-line tail
+    c_tail = cvsym.Comp(1, 102, 104, 146, 144, int(tm.sum()), tm)
+    trimmed_h = cvchant._trim_header_clef_candidate(c_tail, sp)
+    assert trimmed_h is not None
+    assert cvchant.detect_chant_clef(trimmed_h, staff, sp) == "c3"
+
+    # 2. Vintage C4 clef with thin vertical page-margin hairline attached above it (h=2.4*sp)
+    vm = np.zeros((58, 12), dtype=bool)
+    vm[0:20, 0:2] = True    # 2px margin border hairline above the clef
+    vm[20:58, 0:4] = True   # left spine
+    vm[20:33, :] = True     # top arm
+    vm[45:58, :] = True     # bottom arm
+    c_vtail = cvsym.Comp(2, 102, 61, 114, 119, int(vm.sum()), vm)
+    trimmed_v = cvchant._trim_header_clef_candidate(c_vtail, sp)
+    assert trimmed_v is not None
+    assert cvchant.detect_chant_clef(trimmed_v, staff, sp) == "c4"
+
+    # 3. Curved 4-line staff whose left segment drifts down by 2px + dark vertical left border
+    #    separated by a rubric gap: x0 recovers the curved left segment without jumping to the border.
+    img = _blank_page(w=900, h=240)
+    cv2.rectangle(img, (0, 20), (8, 220), 0, -1)  # dark book-gutter bar at x=0..8
+    y0 = 70
+    for i in range(4):
+        yi = y0 + i * 20
+        # Main staff lines x=220..850
+        cv2.line(img, (220, yi), (850, yi), 0, 2)
+        # Slightly curved left segment x=160..215 shifted down by 2px
+        cv2.line(img, (160, yi + 2), (215, yi + 2), 0, 2)
+    bw = cvstaff.binarize(img)
+    staves, _ = cvstaff.detect_staves(bw, line_count=4)
+    assert len(staves) == 1
+    assert 150 <= staves[0].x0 <= 170  # recovered curved segment, did NOT jump across gap to x=0!

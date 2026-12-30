@@ -161,22 +161,48 @@ def detect_staves(bw: np.ndarray, line_count: int | None = None) -> tuple[list[S
         xs = np.nonzero(band)[0]
         x0, x1 = int(xs.min()), int(xs.max())
         if n == 4:
-            # Segmented 4-line chant staves often have whiteout gaps around divisiones/neumes that break
-            # the long horizontal opening; recover full horizontal extent where >=3 of the 4 staff lines
-            # carry ink continuously over a short segment (>= 0.5*sp).
+            # Segmented or slightly curved 4-line chant staves often have whiteout gaps around
+            # divisiones/neumes or a 1-3px vertical drift near the left/right edges that breaks
+            # the long horizontal opening. Recover full horizontal extent where >=3 of the 4
+            # staff lines carry horizontal ink runs (>= 0.55*sp), walking outward from [x0, x1]
+            # only across small gaps (<= 2.5*sp) so a rubric/drop-cap ("F", "8.", "Psalmus.")
+            # or vertical page-gutter bar cannot pull x0 leftward.
+            vtol = max(1, int(round(0.14 * sp)))
+            k_short = max(6, int(round(0.55 * sp)))
+            y_lo = max(0, int(round(c[0])) - vtol - 1)
+            y_hi = min(h, int(round(c[-1])) + vtol + 2)
+            band_h = cv2.morphologyEx(
+                bw[y_lo:y_hi, :], cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k_short, 1))
+            )
             hits = np.zeros(w, dtype=np.int32)
             for yc in c:
-                yi = int(round(yc))
-                hits += bw[max(0, yi - 1) : min(h, yi + 2)].any(axis=0).astype(np.int32)
+                yi = int(round(yc)) - y_lo
+                hits += band_h[max(0, yi - vtol) : min(band_h.shape[0], yi + vtol + 1)].any(axis=0).astype(np.int32)
             seg_ok = (hits >= n - 1).astype(np.uint8) * 255
-            k_short = max(6, int(round(0.5 * sp)))
             seg_opened = cv2.morphologyEx(
                 seg_ok[None, :], cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k_short, 1))
             )[0]
             sxs = np.nonzero(seg_opened)[0]
             if len(sxs):
-                x0 = min(x0, int(sxs.min()))
-                x1 = max(x1, int(sxs.max()))
+                max_gap = max(8, int(round(2.5 * sp)))
+                left_xs = sxs[sxs <= x0]
+                if len(left_xs):
+                    cur = x0
+                    for col_x in left_xs[::-1]:
+                        if cur - int(col_x) <= max_gap:
+                            cur = int(col_x)
+                        else:
+                            break
+                    x0 = cur
+                right_xs = sxs[sxs >= x1]
+                if len(right_xs):
+                    cur = x1
+                    for col_x in right_xs:
+                        if int(col_x) - cur <= max_gap:
+                            cur = int(col_x)
+                        else:
+                            break
+                    x1 = cur
         return Staff(c, x0, x1, sp, float(np.mean(thicks[idx : idx + n])), n_lines=n)
 
     staves: list[Staff] = []
