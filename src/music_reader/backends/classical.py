@@ -13,10 +13,11 @@ import numpy as np
 from ..assemble import build_voice, infer_key_mode, infer_meter
 from ..cv import camera as cvcamera
 from ..cv import chant as cvchant
+from ..cv import lyrics_ocr as cvlyrics
 from ..cv import staff as cvstaff
 from ..cv import symbols as cvsym
 from ..ir import (Diagnostic, KeySignature, Meter, PageInfo, Score, Source, StaffInfo, SystemInfo)
-from ..lyrics import apply_lyrics_to_score
+from ..lyrics import LyricToken, apply_lyrics_to_score
 from ..pdfinput import Document
 from ..validate import validate
 from .base import PageDebug, RecognitionOptions, RecognitionResult
@@ -119,6 +120,15 @@ class ClassicalBackend:
                         f"key signature changes between systems ({first} to {f} fifths)", Source(pno, None, si)))
                     break
             score.key = KeySignature(first, inferred=True)
+        if all_groups:
+            _assign_lyrics_to_groups(all_groups, satb_mode=satb_mode)
+            page_by_no = {p.page: p for p in result.pages}
+            for group, pno, _si in all_groups:
+                p_dbg = page_by_no.get(pno)
+                if p_dbg is None:
+                    continue
+                for res in group:
+                    p_dbg.marks.extend(m for m in res.marks if m.get("kind") == "lyric")
         voice = build_voice(
             selected,
             score.key,
@@ -341,6 +351,9 @@ class ClassicalBackend:
         systems = []
         lyric_densities: list[list[float]] = []
         uid_counter = 0
+        lyrics_mode = (options.lyrics_mode or "auto").lower()
+        skip_auto_lyrics = lyrics_mode == "off" or (bool(options.lyrics_text) and lyrics_mode == "auto")
+        src_path, local_pidx = doc.page_source(pno - 1)
         for x_off, r_gray, r_bw, r_staves, r_mask in regions:
             if not r_staves:
                 continue
@@ -349,6 +362,22 @@ class ClassicalBackend:
                 score.diagnostics.append(Diagnostic("LOW_RESOLUTION", "warning",
                     f"staff spacing is only {sp_med:.1f} px; recognition will be unreliable (try a higher --dpi)", Source(pno)))
             groups = cvstaff.group_systems(r_staves, r_bw)
+            region_lyrics: dict[int, list[list[LyricToken]]] = {}
+            if not skip_auto_lyrics:
+                if lyrics_mode in ("auto", "pdf") and src_path.suffix.lower() == ".pdf" and analysis.n_text > 0:
+                    region_lyrics = cvlyrics.extract_pdf_lyric_lines(
+                        src_path,
+                        local_pidx,
+                        r_staves,
+                        dpi / 72.0,
+                        skew_degrees=skew,
+                        page_shape=gray.shape[:2],
+                        x_offset=x_off,
+                    )
+                if lyrics_mode == "ocr" or (lyrics_mode == "auto" and not region_lyrics):
+                    ocr_lines = cvlyrics.extract_raster_lyric_lines(r_gray, r_bw, r_staves)
+                    if ocr_lines:
+                        region_lyrics = ocr_lines
             for a, b in zip(r_staves, r_staves[1:]):
                 if a.system != b.system and (b.top - a.bottom) < 9 * a.spacing:
                     if len(groups[a.system]) >= 2 and len(groups[b.system]) >= 2:
@@ -369,6 +398,7 @@ class ClassicalBackend:
                 si = len(systems)
                 results = []
                 for s in group:
+                    staff_lyric_lines = region_lyrics.get(s.uid, [])
                     is_chant = options.notation == "chant" or (options.notation == "auto" and len(s.lines) == 4)
                     if is_chant:
                         score.notation = "chant"
@@ -383,6 +413,13 @@ class ClassicalBackend:
                         r = cvsym.analyze_staff(s, by_staff[s.uid], ledgers, pno, si, holes, beams, options.voice)
                     if x_off:
                         _offset_staff_result(r, x_off)
+                        if staff_lyric_lines:
+                            staff_lyric_lines = [
+                                [LyricToken(t.text, t.x0 + x_off, t.y0, t.x1 + x_off, t.y1) for t in line]
+                                for line in staff_lyric_lines
+                            ]
+                    if staff_lyric_lines:
+                        r._lyric_lines = staff_lyric_lines  # type: ignore[attr-defined]
                     s.system = si
                     s.uid = uid_counter
                     uid_counter += 1
@@ -653,6 +690,71 @@ def _infer_dual_meters(measures: list) -> tuple[Meter, Meter] | None:
     if m1 is None or m2 is None:
         return None
     return m1, m2
+
+
+def _assign_lyrics_to_groups(
+    all_groups: list[tuple[list[cvsym.StaffResult], int, int]],
+    *,
+    satb_mode: bool = False,
+) -> None:
+    """Attach extracted per-staff lyric lines to StaffResults, handling 2-staff and 4-staff SATB sharing."""
+    if not all_groups:
+        return
+    max_staves = max((len(g) for g, _, _ in all_groups), default=1)
+    n_sys = len(all_groups)
+
+    def _tok_count(res: cvsym.StaffResult) -> int:
+        return sum(len(line) for line in (getattr(res, "_lyric_lines", None) or ()))
+
+    # Suppress stray footnote text below the bottom staff of the final system when earlier systems
+    # have negligible lyrics below that bottom staff while an upper staff carries the choir lyrics.
+    if max_staves >= 2 and n_sys >= 2:
+        last_k = max_staves - 1
+        earlier_bottom_toks = sum(
+            _tok_count(g[last_k])
+            for g, _, _ in all_groups[:-1]
+            if last_k < len(g)
+        )
+        upper_toks = sum(_tok_count(g[0]) for g, _, _ in all_groups if g)
+        if earlier_bottom_toks <= 2 and upper_toks >= 4:
+            for g, _, _ in all_groups:
+                if last_k < len(g):
+                    g[last_k]._lyric_lines = []  # type: ignore[attr-defined]
+
+    staff_tok_counts: dict[int, int] = {
+        k: sum(_tok_count(g[k]) for g, _, _ in all_groups if k < len(g))
+        for k in range(max_staves)
+    }
+    staff_has_own: dict[int, bool] = {
+        k: staff_tok_counts[k] >= (
+            max(3, int(0.2 * staff_tok_counts.get(k - 1, 0)))
+            if k > 0 and staff_tok_counts.get(k - 1, 0) >= 6
+            else 1
+        )
+        for k in range(max_staves)
+    }
+
+    for group, _pno, _si in all_groups:
+        m = len(group)
+        for k, res in enumerate(group):
+            own_lines = (getattr(res, "_lyric_lines", None) or []) if staff_has_own.get(k, False) else []
+            lines = own_lines
+            if not lines:
+                if m == 2 and k == 1 and not staff_has_own.get(1, False):
+                    # 2-staff grand staff (S/A + T/B): shared lyrics printed between treble & bass
+                    lines = getattr(group[0], "_lyric_lines", None) or []
+                elif m == 4 and k == 1 and not staff_has_own.get(1, False):
+                    # 4-staff open SATB where Soprano & Alto share lyrics below Soprano
+                    lines = getattr(group[0], "_lyric_lines", None) or []
+                elif m == 4 and k == 3 and not staff_has_own.get(3, False):
+                    # 4-staff open SATB where Tenor & Bass share lyrics below Tenor
+                    lines = getattr(group[2], "_lyric_lines", None) or []
+            if lines:
+                cvlyrics.attach_lyric_lines_to_staff_result(res, lines, add_marks=bool(own_lines))
+                if satb_mode:
+                    r_bot = getattr(res, "_alt_bottom", None)
+                    if r_bot is not None:
+                        cvlyrics.attach_lyric_lines_to_staff_result(r_bot, lines, add_marks=False)
 
 
 def _has_distinct_bottom(staff_pairs: list[tuple[cvsym.StaffResult, int, int]]) -> bool:

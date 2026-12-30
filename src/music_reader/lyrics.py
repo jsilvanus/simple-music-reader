@@ -202,7 +202,7 @@ def group_spans_to_lyric_lines(
             if t in ("-", "–") and merged:
                 p = merged[-1]
                 if not p.text.endswith("-"):
-                    merged[-1] = LyricToken(p.text + "-", p.x0, min(p.y0, tok.y0), tok.x1, max(p.y1, tok.y1))
+                    merged[-1] = LyricToken(p.text + "-", p.x0, p.y0, p.x1, p.y1)
                 continue
             if t.startswith("-") and len(t) > 1 and merged:
                 p = merged[-1]

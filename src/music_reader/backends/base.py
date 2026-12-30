@@ -26,6 +26,7 @@ class RecognitionOptions:
     voice: str = "top"  # "top" (soprano), "bottom" (alto), or "all"/"satb" (extract all voices across staves)
     lyrics_text: Optional[str] = None  # optional known lyrics text for forced alignment (e.g. Virsikirja lyrics.txt)
     lyrics_verse: int = 1  # 1-based verse/stanza to align when lyrics_text has multiple stanzas
+    lyrics_mode: str = "auto"  # "auto" (PDF text then raster OCR) | "pdf" | "ocr" | "off"
     camera: bool = False  # enable camera-photo preprocessing (illumination norm, wide tilt/keystone, curve bow)
     notation: str = "auto"  # "auto" | "modern" | "chant"
 

@@ -45,7 +45,7 @@ def parse_abc(text: str):
         elif line.startswith("L:"):
             n, d = line[2:].strip().split("/")
             unit = Fraction(int(n), int(d))
-        elif re.match(r"^[A-Z]:", line):
+        elif re.match(r"^[A-Za-z]:", line):
             continue
         else:
             body.append(line)

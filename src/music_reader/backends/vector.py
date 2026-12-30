@@ -190,6 +190,7 @@ class VectorBackend(ClassicalBackend):
                     spans_by_staff[s_pt.uid],
                     pno, si, scale, options.voice,
                     next_staff_top_pt=next_top,
+                    extract_lyrics=(options.lyrics_mode or "auto").lower() != "off",
                 )
                 results.append(r)
             systems.append(results)
@@ -544,6 +545,7 @@ def _analyze_vector_staff(
     scale: float,
     voice: str,
     next_staff_top_pt: Optional[float] = None,
+    extract_lyrics: bool = True,
 ) -> StaffResult:
     sp = staff_pt.spacing
     res = StaffResult(staff_px)
@@ -1002,7 +1004,7 @@ def _analyze_vector_staff(
         mark("bar", bx, "|")
 
     # Lyrics: extract text spans in the lyric band below this staff and align to noteheads
-    if note_items:
+    if note_items and extract_lyrics:
         unused_spans = [s for i, s in enumerate(spans) if i not in used_span_ids]
         lyric_lines = group_spans_to_lyric_lines(
             unused_spans,
