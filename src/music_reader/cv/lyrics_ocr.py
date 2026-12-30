@@ -402,11 +402,22 @@ class WinRTOCREngine:
 
 _CACHED_ENGINE: Optional[OCREngine] = None
 _ENGINE_PROBED: bool = False
+_CUSTOM_ENGINE: Optional[OCREngine] = None
+
+
+def set_custom_ocr_engine(engine: Optional[OCREngine]) -> Optional[OCREngine]:
+    """Set or clear a custom ``OCREngine`` override (used e.g. by mobile ML Kit callbacks)."""
+    global _CUSTOM_ENGINE
+    prev = _CUSTOM_ENGINE
+    _CUSTOM_ENGINE = engine
+    return prev
 
 
 def get_ocr_engine(preferred: Optional[str] = None) -> Optional[OCREngine]:
     """Return a cached available OCR engine, or ``None`` if no engine is installed."""
     global _CACHED_ENGINE, _ENGINE_PROBED
+    if preferred is None and _CUSTOM_ENGINE is not None:
+        return _CUSTOM_ENGINE
     if preferred is not None:
         key = preferred.lower()
         if key == "rapidocr" and RapidOCREngine.is_available():

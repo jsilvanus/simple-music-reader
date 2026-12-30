@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:,">
+  <title>Score Player</title>
+  <script type="module" crossorigin src="./assets/index-ByP8p1xJ.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CZV_T6MG.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="top-bar">
+      <div class="title-block">
+        <h1 id="score-title" class="score-title">Loading score…</h1>
+        <p id="score-meta" class="score-meta"></p>
+      </div>
+
+      <div class="top-actions" role="toolbar" aria-label="Score view controls">
+        <div class="segmented" role="group" aria-label="Notation view">
+          <button id="btn-view-modern" type="button" class="seg-btn" aria-pressed="true">5-line</button>
+          <button id="btn-view-chant" type="button" class="seg-btn" aria-pressed="false">4-line</button>
+        </div>
+
+        <button id="btn-edit-toggle" type="button" class="pill-btn" aria-pressed="false" aria-controls="edit-panel">
+          Edit
+        </button>
+
+        <div id="standalone-controls" class="standalone-controls" hidden>
+          <button id="btn-demo-switch" type="button" class="pill-btn" title="Switch standalone demo score">
+            Demo: SATB
+          </button>
+          <button id="btn-theme-toggle" type="button" class="pill-btn" aria-pressed="false" aria-label="Toggle dark theme" title="Toggle theme">
+            Theme
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <section id="voice-bar" class="voice-bar" aria-label="Voice mute and solo" hidden>
+      <div id="voice-chips" class="voice-chips" role="group" aria-label="Voices"></div>
+      <span class="voice-hint" aria-hidden="true">Tap: mute · Hold: solo</span>
+    </section>
+
+    <main id="score-viewport" class="score-viewport" tabindex="0" role="region" aria-label="Musical score">
+      <div id="score-stage" class="score-stage">
+        <div id="verovio-container" class="svg-container"></div>
+        <div id="exsurge-container" class="svg-container exsurge-container" hidden></div>
+        <div id="empty-state" class="empty-state" hidden>
+          <p>No score loaded yet.</p>
+        </div>
+      </div>
+    </main>
+
+    <p id="sr-status" class="sr-only" role="status" aria-live="polite"></p>
+
+    <section id="edit-panel" class="edit-panel" hidden aria-label="Note editor">
+      <div class="edit-header">
+        <span id="edit-selection-label" class="edit-selection-label">Tap a note to edit</span>
+        <button id="btn-edit-close" type="button" class="icon-close" aria-label="Close note editor">✕</button>
+      </div>
+
+      <div class="edit-controls" role="toolbar" aria-label="Note editing controls">
+        <div class="edit-group" role="group" aria-label="Pitch">
+          <button type="button" class="ed-btn" data-op="pitch-up" aria-label="Pitch step up" title="Pitch step up">▲</button>
+          <button type="button" class="ed-btn" data-op="pitch-down" aria-label="Pitch step down" title="Pitch step down">▼</button>
+        </div>
+
+        <div class="edit-group" role="group" aria-label="Accidental">
+          <button type="button" class="ed-btn" data-op="acc-sharp" aria-label="Sharp" title="Sharp">♯</button>
+          <button type="button" class="ed-btn" data-op="acc-natural" aria-label="Natural" title="Natural">♮</button>
+          <button type="button" class="ed-btn" data-op="acc-flat" aria-label="Flat" title="Flat">♭</button>
+        </div>
+
+        <div class="edit-group" role="group" aria-label="Duration">
+          <button type="button" class="ed-btn dur-btn" data-op="dur" data-dur="1/1" aria-label="Whole note" title="Whole">𝅝</button>
+          <button type="button" class="ed-btn dur-btn" data-op="dur" data-dur="1/2" aria-label="Half note" title="Half">𝅗𝅥</button>
+          <button type="button" class="ed-btn dur-btn" data-op="dur" data-dur="1/4" aria-label="Quarter note" title="Quarter">𝅘𝅥</button>
+          <button type="button" class="ed-btn dur-btn" data-op="dur" data-dur="1/8" aria-label="Eighth note" title="Eighth">𝅘𝅥𝅮</button>
+          <button type="button" class="ed-btn dur-btn" data-op="dur" data-dur="1/16" aria-label="Sixteenth note" title="Sixteenth">𝅘𝅥𝅯</button>
+          <button type="button" class="ed-btn" data-op="toggle-dot" aria-label="Toggle dot" title="Toggle dot">.</button>
+        </div>
+
+        <div class="edit-group lyric-group" role="group" aria-label="Lyric syllable">
+          <input id="lyric-input" type="text" class="lyric-input" placeholder="Syllable…" aria-label="Lyric syllable">
+          <button type="button" class="ed-btn" data-op="set-lyric" aria-label="Apply lyric" title="Apply lyric">Aa</button>
+        </div>
+
+        <div class="edit-group" role="group" aria-label="Structure">
+          <button type="button" class="ed-btn" data-op="insert-after" aria-label="Insert note after" title="Insert note after">＋</button>
+          <button type="button" class="ed-btn danger" data-op="delete-event" aria-label="Delete note" title="Delete note">🗑</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="transport-bar" aria-label="Playback transport">
+      <button id="btn-play" type="button" class="play-btn" aria-label="Play" title="Play / Pause">▶</button>
+      <button id="btn-stop" type="button" class="transport-btn" aria-label="Stop" title="Stop">■</button>
+
+      <div class="scrubber-wrap">
+        <input id="scrubber" type="range" min="0" max="1000" value="0" aria-label="Playback timeline">
+        <span id="time-display" class="time-display">0:00 / 0:00</span>
+      </div>
+
+      <label class="tempo-wrap">
+        <span class="sr-only">Tempo BPM</span>
+        <select id="tempo-select" class="tempo-select" aria-label="Tempo BPM">
+          <option value="60">60♩</option>
+          <option value="72">72♩</option>
+          <option value="84">84♩</option>
+          <option value="100" selected>100♩</option>
+          <option value="112">112♩</option>
+          <option value="126">126♩</option>
+          <option value="140">140♩</option>
+        </select>
+      </label>
+
+      <span id="audio-badge" class="audio-badge" title="Audio engine status">…</span>
+    </footer>
+  </div>
+
+</body>
+</html>

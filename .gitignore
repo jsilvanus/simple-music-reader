@@ -12,3 +12,4 @@ tests/corpus/*.jpg
 tests/corpus/*.png
 
 virsikirja_comparison.json
+android/web-player/node_modules/
