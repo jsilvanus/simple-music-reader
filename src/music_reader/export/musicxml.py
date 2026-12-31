@@ -137,7 +137,7 @@ def _write_part(root: ET.Element, part_id: str, voice_idx: int, voice, score: Sc
                 run -= 1
                 if run == 0 and tuplet_type is None:
                     tuplet_type = "stop"
-            if e.tie_start or e.tie_stop or tuplet_type or e.fermata:
+            if e.tie_start or e.tie_stop or e.slur_start or e.slur_stop or tuplet_type or e.fermata:
                 nt = ET.SubElement(n, "notations")
                 if tuplet_type:
                     ET.SubElement(nt, "tuplet", type=tuplet_type)
@@ -145,6 +145,10 @@ def _write_part(root: ET.Element, part_id: str, voice_idx: int, voice, score: Sc
                     ET.SubElement(nt, "tied", type="stop")
                 if e.tie_start:
                     ET.SubElement(nt, "tied", type="start")
+                if e.slur_stop:
+                    ET.SubElement(nt, "slur", type="stop", number="1")
+                if e.slur_start:
+                    ET.SubElement(nt, "slur", type="start", number="1")
                 if e.fermata:
                     ET.SubElement(nt, "fermata")
             if e.kind == "note":

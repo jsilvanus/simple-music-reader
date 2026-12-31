@@ -527,6 +527,8 @@ class Item:
     dots: int = 0
     accidental: Optional[str] = None
     tie_start: bool = False
+    slur_start: bool = False
+    slur_stop: bool = False
     hollow: bool = False
     stem: Optional[str] = None
     both_stems: bool = False
@@ -1337,8 +1339,16 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
         if it.duration is not None:
             it.duration = _dotted(it.duration, it.dots)
     ties.extend(_merge_arc_fragments(frags, sp))
-    unmatched = [c for c in ties if not _apply_tie(res, notes, c, sp, diag)]
-    _tie_from_halves(res, notes, [c for c in frags if c.w >= 1.0 * sp] + unmatched, sp)
+    unmatched = [c for c in ties if not _apply_tie(res, notes, c, sp, diag, staff=staff)]
+    _tie_from_halves(
+        res,
+        notes,
+        bars,
+        [c for c in frags if c.w >= 0.35 * sp] + unmatched,
+        staff,
+        sp,
+    )
+    _detect_touching_arcs(res, notes, bars, {c.id: c for c in comps}, frags + unmatched, staff, sp)
 
     # several heads in one column: two voices on one staff (or a chord); keep the voice that was asked for, warn once
     notes.sort(key=lambda i: i.x)
@@ -2845,8 +2855,11 @@ def _merge_arc_fragments(frags: list[Comp], sp: float) -> list[Comp]:
     return out
 
 
-def _apply_tie(res: StaffResult, notes: list[Item], c: Comp, sp: float, diag) -> bool:
-    """Connect the two notes at the ends of an arc. Returns False when the arc does not join two notes."""
+def _apply_tie(res: StaffResult, notes: list[Item], c: Comp, sp: float, diag, staff: Optional[Staff] = None) -> bool:
+    """Connect the two notes at the ends of an arc (tie for same pitch, slur for different pitches)."""
+    if staff is not None and not (staff.top - 2.3 * sp <= c.cy <= staff.bottom + 2.3 * sp):
+        return False
+
     def near(x):
         cand = [n for n in notes if abs(n.x - x) <= 1.0 * sp]
         return min(cand, key=lambda n: abs(n.x - x)) if cand else None
@@ -2854,31 +2867,262 @@ def _apply_tie(res: StaffResult, notes: list[Item], c: Comp, sp: float, diag) ->
     a, b = near(c.x0 + 0.2 * sp), near(c.x1 - 0.2 * sp)
     if a is None or b is None or a is b:
         return False
+    ny_a = 0.5 * (a.bbox[1] + a.bbox[3])
+    ny_b = 0.5 * (b.bbox[1] + b.bbox[3])
+    if min(abs(c.cy - ny_a), abs(c.cy - ny_b)) > 2.3 * sp:
+        return False
     if a.pos == b.pos:
         a.tie_start = True
         _mark(res, "tie", c.bbox, "tie")
     else:
-        diag("SLUR_IGNORED", "info", "slur between different pitches ignored", c)
+        if a.x > b.x:
+            a, b = b, a
+        a.slur_start = True
+        b.slur_stop = True
         _mark(res, "slur", c.bbox, "slur")
     return True
 
 
-def _tie_from_halves(res: StaffResult, notes: list[Item], arcs: list[Comp], sp: float) -> None:
-    """A tie lying on a staff line is cut in the middle when the line is removed: its two halves still start at
-    one note and end at the next note of the same pitch."""
-    notes = sorted(notes, key=lambda n: n.x)
-    for a, b in zip(notes, notes[1:]):
-        if a.pos != b.pos or a.tie_start or a.kind != "note" or b.kind != "note":
+def _detect_touching_arcs(
+    res: StaffResult,
+    notes: list[Item],
+    bars: list[Comp],
+    comp_by_id: dict[int, Comp],
+    extra_arcs: list[Comp],
+    staff: Staff,
+    sp: float,
+) -> None:
+    """Detect slurs (and ties) whose endpoints touch/merge with the connected notehead components."""
+    ordered = sorted((n for n in notes if n.kind == "note" and n.pos is not None), key=lambda n: n.x)
+    if len(ordered) < 2:
+        return
+    bar_xs = sorted(b.cx for b in bars)
+
+    def _has_bar_between(x0: float, x1: float) -> bool:
+        return any(x0 + 0.3 * sp < bx < x1 - 0.3 * sp for bx in bar_xs)
+
+    for idx, a in enumerate(ordered[:-1]):
+        if a.tie_start or a.slur_start:
             continue
-        left = [c for c in arcs if a.x - 0.5 * sp <= c.x0 <= a.x + 1.3 * sp and c.x1 < b.x - 1.0 * sp]
-        right = [c for c in arcs if b.x - 1.3 * sp <= c.x1 <= b.x + 0.5 * sp and c.x0 > a.x + 1.0 * sp]
+        # Match against the next note in reading order (skipping simultaneous chord heads at the same x)
+        b = None
+        for cand in ordered[idx + 1 :]:
+            dx = cand.x - a.x
+            if dx < 1.15 * sp:
+                continue
+            if dx > 7.5 * sp:
+                break
+            b = cand
+            break
+        if b is None:
+            continue
+        if a.pos != b.pos and _has_bar_between(a.x, b.x):
+            continue
+
+        xL = int(round(max(a.x + 0.35 * sp, a.bbox[2] - 0.15 * sp)))
+        xR = int(round(min(b.x - 0.35 * sp, b.bbox[0] + 0.15 * sp)))
+        if xR - xL < max(4, int(round(0.75 * sp))):
+            xL = int(round(a.x + 0.40 * sp))
+            xR = int(round(b.x - 0.40 * sp))
+        if xR - xL < max(4, int(round(0.65 * sp))):
+            continue
+
+        # Gather candidate masks (the two note components + any detached fragments spanning the gap)
+        src_comps: list[Comp] = []
+        seen_ids: set[int] = set()
+        for cid in (a.comp, b.comp):
+            c_obj = comp_by_id.get(cid)
+            if c_obj is not None and c_obj.mask is not None and cid not in seen_ids:
+                src_comps.append(c_obj)
+                seen_ids.add(cid)
+        for fc in extra_arcs:
+            if fc.mask is not None and fc.x1 > xL and fc.x0 < xR and fc.id not in seen_ids:
+                src_comps.append(fc)
+                seen_ids.add(fc.id)
+        if not src_comps:
+            continue
+
+        found_bbox = None
+        for side in (1, -1):  # +1: smile arc below heads, -1: frown arc above heads
+            if side == 1:
+                y_lo = int(round(min(a.bbox[3], b.bbox[3]) - 0.35 * sp))
+                y_hi = int(round(min(max(a.bbox[3], b.bbox[3]) + 1.65 * sp, staff.bottom + 2.2 * sp)))
+            else:
+                y_lo = int(round(max(min(a.bbox[1], b.bbox[1]) - 1.65 * sp, staff.top - 2.2 * sp)))
+                y_hi = int(round(max(a.bbox[1], b.bbox[1]) + 0.35 * sp))
+            if y_hi - y_lo < max(4, int(round(0.45 * sp))):
+                continue
+
+            strip = np.zeros((y_hi - y_lo, xR - xL), dtype=bool)
+            for sc in src_comps:
+                ox0 = max(xL, sc.x0)
+                ox1 = min(xR, sc.x1)
+                oy0 = max(y_lo, sc.y0)
+                oy1 = min(y_hi, sc.y1)
+                if ox1 > ox0 and oy1 > oy0:
+                    strip[oy0 - y_lo : oy1 - y_lo, ox0 - xL : ox1 - xL] |= sc.mask[
+                        oy0 - sc.y0 : oy1 - sc.y0, ox0 - sc.x0 : ox1 - sc.x0
+                    ]
+
+            W = xR - xL
+            if strip.sum() < 0.5 * W:
+                continue
+
+            # Extract the outermost thin horizontal stroke per column, ignoring vertical stems/barlines
+            xs_hit: list[int] = []
+            ys_hit: list[float] = []
+            ths_hit: list[int] = []
+            max_thick = max(2, int(round(0.42 * sp)))
+            stem_run = max(4, int(round(0.75 * sp)))
+            for col in range(W):
+                col_mask = strip[:, col]
+                if not col_mask.any():
+                    continue
+                runs = _runs(col_mask)
+                if any(rb - ra + 1 >= stem_run for ra, rb in runs):
+                    continue
+                thin = [(ra, rb) for ra, rb in runs if rb - ra + 1 <= max_thick]
+                if not thin:
+                    continue
+                ra, rb = thin[-1] if side == 1 else thin[0]
+                xs_hit.append(col)
+                ys_hit.append(0.5 * (ra + rb))
+                ths_hit.append(rb - ra + 1)
+
+            if len(xs_hit) < max(5, int(0.65 * W)):
+                continue
+            # Must span from left third into right third of the gap
+            if xs_hit[0] > 0.25 * W or xs_hit[-1] < 0.75 * W:
+                continue
+            # Reject thick beams (beams are thicker and straight; slurs/ties are thin and bowed)
+            if float(np.median(ths_hit)) > max(2.2, 0.34 * sp):
+                continue
+
+            ys_arr = np.asarray(ys_hit, dtype=float)
+            n_pts = len(ys_arr)
+            k_end = max(2, n_pts // 5)
+            y_left = float(np.median(ys_arr[:k_end]))
+            y_right = float(np.median(ys_arr[-k_end:]))
+            mid_a = n_pts // 3
+            mid_b = max(mid_a + 1, (2 * n_pts) // 3)
+            y_mid = float(np.median(ys_arr[mid_a:mid_b]))
+            y_end = 0.5 * (y_left + y_right)
+
+            # Check genuine bow in the expected direction (smile for below, frown for above)
+            bow = (y_mid - y_end) if side == 1 else (y_end - y_mid)
+            bow_l = (y_mid - y_left) if side == 1 else (y_left - y_mid)
+            bow_r = (y_mid - y_right) if side == 1 else (y_right - y_mid)
+            if bow < max(1.5, 0.14 * sp) or bow_l < max(0.8, 0.06 * sp) or bow_r < max(0.8, 0.06 * sp):
+                continue
+            # Smooth curve check (not jumping wildly between unrelated ink fragments)
+            if n_pts >= 4 and float(np.median(np.abs(np.diff(ys_arr)))) > max(1.5, 0.25 * sp):
+                continue
+
+            found_bbox = (
+                xL + xs_hit[0],
+                int(round(y_lo + float(ys_arr.min()) - 1)),
+                xL + xs_hit[-1],
+                int(round(y_lo + float(ys_arr.max()) + 1)),
+            )
+            break
+
+        if found_bbox is not None:
+            if a.pos == b.pos:
+                a.tie_start = True
+                _mark(res, "tie", found_bbox, "tie")
+            else:
+                a.slur_start = True
+                b.slur_stop = True
+                _mark(res, "slur", found_bbox, "slur")
+
+
+def _tie_from_halves(
+    res: StaffResult,
+    notes: list[Item],
+    bars: list[Comp],
+    arcs: list[Comp],
+    staff: Staff,
+    sp: float,
+) -> None:
+    """A tie or slur lying on a staff line is cut in the middle when the line is removed:
+    its two halves still start at one note and end at the next note."""
+    ordered = sorted((n for n in notes if n.kind == "note" and n.pos is not None), key=lambda n: n.x)
+    bar_xs = sorted(b.cx for b in bars)
+    in_band = [c for c in arcs if staff.top - 2.3 * sp <= c.cy <= staff.bottom + 2.3 * sp]
+    for a, b in zip(ordered, ordered[1:]):
+        if a.tie_start or a.slur_start:
+            continue
+        if b.x - a.x > 7.5 * sp or b.x - a.x < 1.15 * sp:
+            continue
+        same_pitch = a.pos == b.pos
+        if not same_pitch and any(a.x + 0.3 * sp < bx < b.x - 0.3 * sp for bx in bar_xs):
+            continue
+        ny_a = 0.5 * (a.bbox[1] + a.bbox[3])
+        ny_b = 0.5 * (b.bbox[1] + b.bbox[3])
+        near_ab = [c for c in in_band if min(abs(c.cy - ny_a), abs(c.cy - ny_b)) <= 2.2 * sp]
+        left = [c for c in near_ab if a.x - 0.5 * sp <= c.x0 <= a.x + 1.3 * sp and c.x1 < b.x - 0.4 * sp]
+        right = [c for c in near_ab if b.x - 1.3 * sp <= c.x1 <= b.x + 0.5 * sp and c.x0 > a.x + 0.4 * sp]
+        matched = False
         for l in left:
             for r in right:
-                if l is not r and l.x1 <= r.x0 + 0.2 * sp and abs(l.cy - r.cy) <= 0.8 * sp:
-                    a.tie_start = True
-                    _mark(res, "tie", (l.x0, min(l.y0, r.y0), r.x1, max(l.y1, r.y1)), "tie (halves)")
+                if (
+                    l is not r
+                    and l.x1 <= r.x0 + 0.2 * sp
+                    and abs(l.cy - r.cy) <= 0.8 * sp
+                    and max(l.w, r.w) >= 0.85 * sp
+                    and (l.w + r.w) >= 1.2 * sp
+                ):
+                    bbox = (l.x0, min(l.y0, r.y0), r.x1, max(l.y1, r.y1))
+                    if same_pitch:
+                        a.tie_start = True
+                        _mark(res, "tie", bbox, "tie (halves)")
+                    else:
+                        a.slur_start = True
+                        b.slur_stop = True
+                        _mark(res, "slur", bbox, "slur (halves)")
+                    matched = True
                     break
-            if a.tie_start:
+            if matched:
+                break
+        if matched or b.x - a.x > 5.5 * sp or abs(a.pos - b.pos) > 4:
+            continue
+        # Fallback when one side of a staff-line-cut arc is completely erased (< min_area),
+        # leaving a single unmistakable thin curved horn diving straight into a staff line.
+        for l in left:
+            if (
+                l.mask is None
+                or not (0.85 * sp <= l.w <= 2.2 * sp and 0.45 * sp <= l.h <= 1.25 * sp)
+                or l.area / (l.w * l.h) > 0.36
+                or not (a.x - 0.3 * sp <= l.x0 <= a.x + 0.8 * sp and l.x1 < b.x - 0.8 * sp)
+            ):
+                continue
+            ys_l, xs_l = np.nonzero(l.mask)
+            if len(xs_l) < 6:
+                continue
+            q = max(1, l.w // 3)
+            y_start = float(np.median(ys_l[xs_l < q])) if (xs_l < q).any() else None
+            y_end = float(np.median(ys_l[xs_l >= l.w - q])) if (xs_l >= l.w - q).any() else None
+            if y_start is None or y_end is None:
+                continue
+            below_horn = (
+                a.bbox[3] - 0.2 * sp <= l.y0 <= a.bbox[3] + 0.9 * sp
+                and any(abs(l.y1 - ly) <= 0.25 * sp for ly in staff.lines)
+                and (y_end - y_start) >= 0.25 * sp
+            )
+            above_horn = (
+                a.bbox[1] - 0.9 * sp <= l.y1 <= a.bbox[1] + 0.2 * sp
+                and any(abs(l.y0 - ly) <= 0.25 * sp for ly in staff.lines)
+                and (y_start - y_end) >= 0.25 * sp
+            )
+            if below_horn or above_horn:
+                bbox = (l.x0, l.y0, int(round(b.x)), l.y1)
+                if same_pitch:
+                    a.tie_start = True
+                    _mark(res, "tie", bbox, "tie (line-cut)")
+                else:
+                    a.slur_start = True
+                    b.slur_stop = True
+                    _mark(res, "slur", bbox, "slur (line-cut)")
                 break
 
 

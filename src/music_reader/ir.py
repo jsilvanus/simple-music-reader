@@ -77,6 +77,8 @@ class Event:
     dots: int = 0
     tie_start: bool = False
     tie_stop: bool = False
+    slur_start: bool = False
+    slur_stop: bool = False
     confidence: float = 1.0
     source: Optional[Source] = None
     tuplet: Optional[tuple[int, int]] = None  # (actual, normal), e.g. (3, 2) for a triplet; ``duration`` is the sounding length

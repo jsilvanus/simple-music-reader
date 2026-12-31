@@ -298,6 +298,8 @@ def serialize_score(score: Score) -> dict[str, Any]:
                                 "dots": e.dots,
                                 "tie_start": e.tie_start,
                                 "tie_stop": e.tie_stop,
+                                "slur_start": e.slur_start,
+                                "slur_stop": e.slur_stop,
                                 "confidence": e.confidence,
                                 "source": _serialize_source(e.source),
                                 "tuplet": list(e.tuplet) if e.tuplet is not None else None,
@@ -399,6 +401,8 @@ def deserialize_score(data: dict[str, Any]) -> Score:
                             dots=int(e.get("dots", 0)),
                             tie_start=bool(e.get("tie_start", False)),
                             tie_stop=bool(e.get("tie_stop", False)),
+                            slur_start=bool(e.get("slur_start", False)),
+                            slur_stop=bool(e.get("slur_stop", False)),
                             confidence=float(e.get("confidence", 1.0)),
                             source=_deserialize_source(e.get("source")),
                             tuplet=(

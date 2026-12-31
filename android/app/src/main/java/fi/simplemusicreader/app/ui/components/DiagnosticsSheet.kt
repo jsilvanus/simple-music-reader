@@ -80,7 +80,7 @@ fun DiagnosticsSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Simur 0.1.0-alpha \u2022 Offline OMR",
+                        text = "Simur 0.1.1-alpha \u2022 Offline OMR",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
