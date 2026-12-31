@@ -2989,10 +2989,10 @@ def _detect_touching_arcs(
                 ys_hit.append(0.5 * (ra + rb))
                 ths_hit.append(rb - ra + 1)
 
-            if len(xs_hit) < max(5, int(0.65 * W)):
+            if len(xs_hit) < max(4, int(0.60 * W)):
                 continue
             # Must span from left third into right third of the gap
-            if xs_hit[0] > 0.25 * W or xs_hit[-1] < 0.75 * W:
+            if xs_hit[0] > 0.28 * W or xs_hit[-1] < 0.72 * W:
                 continue
             # Reject thick beams (beams are thicker and straight; slurs/ties are thin and bowed)
             if float(np.median(ths_hit)) > max(2.2, 0.34 * sp):
@@ -3012,7 +3012,7 @@ def _detect_touching_arcs(
             bow = (y_mid - y_end) if side == 1 else (y_end - y_mid)
             bow_l = (y_mid - y_left) if side == 1 else (y_left - y_mid)
             bow_r = (y_mid - y_right) if side == 1 else (y_right - y_mid)
-            if bow < max(1.5, 0.14 * sp) or bow_l < max(0.8, 0.06 * sp) or bow_r < max(0.8, 0.06 * sp):
+            if bow < max(1.0, 0.12 * sp) or bow_l < max(0.5, 0.05 * sp) or bow_r < max(0.5, 0.05 * sp):
                 continue
             # Smooth curve check (not jumping wildly between unrelated ink fragments)
             if n_pts >= 4 and float(np.median(np.abs(np.diff(ys_arr)))) > max(1.5, 0.25 * sp):

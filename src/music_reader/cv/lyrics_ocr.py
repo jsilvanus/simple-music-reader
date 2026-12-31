@@ -455,7 +455,10 @@ def split_ocr_box_to_tokens(box: OCRBox, min_conf: float = 0.55) -> list[LyricTo
     """
     if box.confidence < min_conf:
         return []
-    raw = box.text.replace("—", "-").replace("–", "-")
+    raw = box.text.replace("—", "-").replace("–", "-").replace("−", "-")
+    # CJK OCR models (RapidOCR default) frequently read a standalone lyric hyphen "-" as "一" (U+4E00).
+    if raw.strip() == "\u4e00":
+        raw = "-"
     # Reject boxes heavily polluted with CJK characters (e.g. Cyrillic misread by CJK model)
     cjk_chars = sum(len(m.group(0)) for m in _CJK_OR_NOISE_RE.finditer(raw))
     if cjk_chars > 0 and cjk_chars >= max(1, len(raw.strip()) // 3):
@@ -492,10 +495,15 @@ def split_ocr_box_to_tokens(box: OCRBox, min_conf: float = 0.55) -> list[LyricTo
 
     # Convert to LyricTokens with proportionally interpolated horizontal bounds
     out: list[LyricToken] = []
+    _SINGLE_VOWELS = frozenset("aeiouyäöåAEIOUYÄÖÅ")
     for txt, cs, ce in pieces:
         cleaned = clean_lyric_text(txt)
         if not cleaned:
             continue
+        # OCR engines (both RapidOCR and ML Kit) commonly read a standalone serif lowercase "o"
+        # syllable (e.g. Finnish "o - dot - taa") as digit "0". Verses start at 1, never 0.
+        if cleaned in ("0", "0-", "0,", "0.", "0;", "0:"):
+            cleaned = "o" + cleaned[1:]
         # Short low-confidence garbage filter (e.g. stray stem read as "TL", "KT", "C", "L1")
         alpha_only = "".join(ch for ch in cleaned if ch.isalpha())
         if cleaned != "-":
@@ -503,7 +511,7 @@ def split_ocr_box_to_tokens(box: OCRBox, min_conf: float = 0.55) -> list[LyricTo
                 continue
             if len(alpha_only) <= 2 and cleaned.isupper() and box.confidence < 0.85:
                 continue
-            if len(alpha_only) == 1 and box.confidence < 0.75:
+            if len(alpha_only) == 1 and alpha_only not in _SINGLE_VOWELS and box.confidence < 0.75:
                 continue
             if any(ch.isdigit() for ch in cleaned) and len(alpha_only) <= 2:
                 continue
@@ -515,6 +523,10 @@ def split_ocr_box_to_tokens(box: OCRBox, min_conf: float = 0.55) -> list[LyricTo
             if out and not out[-1].text.endswith("-"):
                 prev = out[-1]
                 out[-1] = LyricToken(prev.text + "-", prev.x0, prev.y0, prev.x1, prev.y1)
+            elif not out:
+                # Preserve standalone hyphen boxes so group_tokens_to_lyric_lines merges them onto
+                # the preceding syllable across separate OCR boxes (e.g. "o" + "-" -> "o-").
+                out.append(LyricToken("-", sx0, box.y0, max(sx0 + 1.0, sx1), box.y1))
             continue
         out.append(LyricToken(cleaned, sx0, box.y0, max(sx0 + 1.0, sx1), box.y1))
     return out
@@ -575,6 +587,26 @@ def group_tokens_to_lyric_lines(
 
         if merged and not is_non_lyric_line(merged, is_bottom_footnote_zone=is_bottom_footnote_zone):
             out_lines.append(merged)
+
+    # Fold a vertically centered single-stanza continuation (e.g. after a repeat barline where
+    # verses 1 & 2 share one centered line like "Oi, mil-loin") into verse 1 when it does not
+    # horizontally overlap verse 1, preventing a phantom 3rd lyric row.
+    if len(out_lines) >= 3:
+        collapsed: list[list[LyricToken]] = [out_lines[0]]
+        for idx in range(1, len(out_lines)):
+            cand = out_lines[idx]
+            prev = collapsed[0]
+            has_next = idx + 1 < len(out_lines)
+            disjoint = cand[0].x0 > prev[-1].x1 + 0.5 * sp or cand[-1].x1 < prev[0].x0 - 0.5 * sp
+            if has_next and disjoint:
+                prev_cy = sum(t.cy for t in prev) / len(prev)
+                cand_cy = sum(t.cy for t in cand) / len(cand)
+                next_cy = sum(t.cy for t in out_lines[idx + 1]) / len(out_lines[idx + 1])
+                if prev_cy < cand_cy < next_cy and (cand_cy - prev_cy) <= 1.6 * med_h:
+                    collapsed[0] = sorted(prev + cand, key=lambda t: t.x0)
+                    continue
+            collapsed.append(cand)
+        out_lines = collapsed
     return out_lines
 
 

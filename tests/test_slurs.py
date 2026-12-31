@@ -103,3 +103,35 @@ def test_virsikirja_011_recognizes_all_five_slurs():
     assert "(B A)" in abc
     assert mxml.count("<slur ") == 10  # 5 start + 5 stop
     assert mxml.count("<tied ") == 0   # no false lyric tie
+
+
+def test_single_voice_musicxml_hides_left_melody_label():
+    m0 = Measure(0, clef="treble", events=[Event("note", F(1, 4), Pitch.parse("G4"))])
+    score = Score(meter=Meter(4, 4), key=KeySignature(0), voices=[Voice("1", "Melody", [m0])])
+    xml = export(score, "musicxml", title="Solo")
+    root = ET.fromstring(xml.split('dtd">\n', 1)[1])
+    pn = root.find("part-list/score-part/part-name")
+    assert pn is not None and pn.get("print-object") == "no"
+
+
+def test_ocr_zero_as_o_hyphen_merge_and_centered_repeat_fold():
+    from music_reader.cv.lyrics_ocr import OCRBox, group_tokens_to_lyric_lines, split_ocr_box_to_tokens
+    from music_reader.lyrics import LyricToken
+
+    # Standalone "0" (OCR misread of serif "o") + standalone CJK dash "一" -> "o-"
+    b_o = OCRBox("0", 100.0, 20.0, 120.0, 45.0, 0.72)
+    b_dash = OCRBox("\u4e00", 140.0, 30.0, 150.0, 36.0, 0.60)
+    b_dot = OCRBox("dot-taa", 180.0, 20.0, 280.0, 45.0, 0.98)
+    toks = split_ocr_box_to_tokens(b_o) + split_ocr_box_to_tokens(b_dash) + split_ocr_box_to_tokens(b_dot)
+    lines = group_tokens_to_lyric_lines(toks, sp=11.0)
+    assert len(lines) == 1
+    assert [t.text for t in lines[0]] == ["o-", "dot-", "taa"]
+
+    # Centered single-stanza continuation after repeat barline folds into verse 1 instead of verse 3
+    v1_l = [LyricToken("ko-", 50, 10, 80, 30), LyricToken("si", 100, 10, 120, 30)]
+    v2_l = [LyricToken("vii-", 50, 52, 80, 72), LyricToken("vyt", 100, 52, 125, 72)]
+    mid_r = [LyricToken("Oi,", 220, 31, 255, 51), LyricToken("mil-", 275, 31, 315, 51)]
+    folded = group_tokens_to_lyric_lines(v1_l + v2_l + mid_r, sp=11.0)
+    assert len(folded) == 2
+    assert [t.text for t in folded[0]] == ["ko-", "si", "Oi,", "mil-"]
+    assert [t.text for t in folded[1]] == ["vii-", "vyt"]

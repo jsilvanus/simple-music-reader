@@ -86,11 +86,18 @@ export class VerovioRenderer {
       scale,
       pageWidth,
       pageHeight: 2970,
+      pageMarginTop: 12,
+      pageMarginBottom: 12,
+      pageMarginLeft: 12,
+      pageMarginRight: 12,
       header: "none",
       footer: "none",
       breaks: "auto",
-      spacingStaff: 10,
-      spacingSystem: 12,
+      spacingStaff: 6,
+      spacingSystem: 4,
+      spacingLinear: 0.22,
+      lyricTopMinMargin: 1.5,
+      justifyVertically: false,
     });
 
     this._currentXml = musicxml;

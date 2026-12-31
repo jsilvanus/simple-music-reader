@@ -202,7 +202,13 @@ def export_musicxml(score: Score, title: str | None = None, midi_program: int = 
             if (len(score.voices) > 1 and voice and voice.label)
             else ("Melody" if len(voices) == 1 else f"Voice {v_idx + 1}")
         )
-        ET.SubElement(sp, "part-name").text = pname
+        # Omit the left-margin "Melody" label on single-voice scores so system 1 aligns flush
+        # with systems 2+; keep compact part labels for multi-voice SATB scores.
+        if len(voices) == 1:
+            ET.SubElement(sp, "part-name", {"print-object": "no"}).text = pname
+        else:
+            ET.SubElement(sp, "part-name").text = pname
+            ET.SubElement(sp, "part-abbreviation").text = pname[0] if pname else f"V{v_idx + 1}"
         si = ET.SubElement(sp, "score-instrument", id=iid)
         ET.SubElement(si, "instrument-name").text = pname
         mi = ET.SubElement(sp, "midi-instrument", id=iid)
