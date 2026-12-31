@@ -153,6 +153,7 @@ def _event_token(e: Event, key, state, unit: Fraction) -> str:
     if p.alter != in_force:
         acc = _ACC[p.alter]
     state[(p.step, p.octave)] = p.alter
+    chord_tok = f'"{e.chord}"' if e.chord else ""
     slur_o = "(" if e.slur_start else ""
     slur_c = ")" if e.slur_stop else ""
-    return f"{slur_o}{ferm}{graces}{acc}{_pitch_token(p)}{length}{'-' if e.tie_start else ''}{slur_c}"
+    return f"{chord_tok}{slur_o}{ferm}{graces}{acc}{_pitch_token(p)}{length}{'-' if e.tie_start else ''}{slur_c}"

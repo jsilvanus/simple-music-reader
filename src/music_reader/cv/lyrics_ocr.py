@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 
 from ..backends.smufl import lookup_glyph
+from ..chords import is_chord_symbol, normalize_chord_text, parse_chord_symbol
 from ..lyrics import LyricToken, align_tokens_to_notes, group_spans_to_lyric_lines
 from .staff import Staff
 
@@ -532,6 +533,37 @@ def split_ocr_box_to_tokens(box: OCRBox, min_conf: float = 0.55) -> list[LyricTo
     return out
 
 
+def _is_chord_line(tokens: Sequence[LyricToken]) -> bool:
+    """Return True if a grouped horizontal line consists predominantly of chord symbols."""
+    if not tokens:
+        return False
+    chords = [t for t in tokens if is_chord_symbol(t.text)]
+    if not chords:
+        return False
+    if len(tokens) == 1:
+        return len(chords[0].text) >= 2
+    return len(chords) >= max(2, int(0.65 * len(tokens) + 0.99))
+
+
+def _filter_chord_lines_near_next_staff(
+    lines: list[list[LyricToken]],
+    staff: Staff,
+    next_staff: Optional[Staff],
+) -> list[list[LyricToken]]:
+    """Drop chord lines sitting right above ``next_staff`` so they never leak into ``staff`` lyrics."""
+    if next_staff is None or not lines:
+        return lines
+    sp = staff.spacing
+    kept: list[list[LyricToken]] = []
+    for line in lines:
+        line_cy = sum(t.cy for t in line) / len(line)
+        near_next = (next_staff.top - line_cy) <= 4.8 * sp and (next_staff.top - line_cy) < (line_cy - staff.bottom)
+        if near_next and _is_chord_line(line):
+            continue
+        kept.append(line)
+    return kept
+
+
 def group_tokens_to_lyric_lines(
     tokens: Sequence[LyricToken],
     sp: float,
@@ -820,6 +852,9 @@ def extract_pdf_lyric_lines(
             grouped = group_tokens_to_lyric_lines(kept, sp, is_bottom_footnote_zone=is_bottom_zone)
             cleaned_lines.extend(grouped)
         if cleaned_lines:
+            next_st = staves_sorted[idx + 1] if idx + 1 < len(staves_sorted) else None
+            cleaned_lines = _filter_chord_lines_near_next_staff(cleaned_lines, s, next_st)
+        if cleaned_lines:
             out[s.uid] = cleaned_lines
     return out
 
@@ -1022,6 +1057,7 @@ def extract_raster_lyric_lines(
             s.spacing,
             is_bottom_footnote_zone=is_bottom_zone,
         )
+        lines = _filter_chord_lines_near_next_staff(lines, s, next_s)
         if lines:
             out[s.uid] = lines
     return out
@@ -1071,6 +1107,323 @@ def attach_lyric_lines_to_staff_result(
                     "kind": "lyric",
                     "bbox": (int(round(tok.x0)), int(round(tok.y0)), int(round(tok.x1)), int(round(tok.y1))),
                     "label": tok.text,
+                    "conf": 1.0,
+                })
+    return attached
+
+
+# ---------------------------------------------------------------------------
+# Chord symbol extraction above each staff (Finnish & English notation)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ChordToken:
+    """A positioned chord symbol extracted above a staff."""
+
+    text: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    @property
+    def cx(self) -> float:
+        return 0.5 * (self.x0 + self.x1)
+
+    @property
+    def cy(self) -> float:
+        return 0.5 * (self.y0 + self.y1)
+
+
+def _check_adjacent_music_sharp(bw: np.ndarray, tok: ChordToken, sp: float) -> str:
+    """Detect a printed musical sharp (♯) right after a chord token when OCR drops it (e.g. 'D/F' + '♯')."""
+    if not tok.text or tok.text[-1] not in "CDEFGABH":
+        return tok.text
+    h_img, w_img = bw.shape[:2]
+    rx0 = max(0, int(round(tok.x1 - 0.1 * sp)))
+    rx1 = min(w_img, int(round(tok.x1 + 1.35 * sp)))
+    ry0 = max(0, int(round(tok.y0 - 0.65 * sp)))
+    ry1 = min(h_img, int(round(tok.y1 + 0.55 * sp)))
+    if rx1 - rx0 < 3 or ry1 - ry0 < 4:
+        return tok.text
+    patch = (bw[ry0:ry1, rx0:rx1] > 0).astype(np.uint8)
+    n_lab, _lab, stats, _ = cv2.connectedComponentsWithStats(patch, connectivity=8)
+    for cid in range(1, n_lab):
+        cx, cy, cw, ch, area = (int(v) for v in stats[cid])
+        if 0.35 * sp <= cw <= 1.25 * sp and 0.9 * sp <= ch <= 2.8 * sp:
+            fill = area / max(1, cw * ch)
+            if 0.18 <= fill <= 0.65:
+                sub = patch[cy : cy + ch, cx : cx + cw] > 0
+                mid_r = sub[ch // 2, :]
+                mid_c = sub[:, cw // 2]
+                r_trans = int(np.sum(np.diff(mid_r.astype(np.int8)) == 1)) + int(mid_r[0])
+                c_trans = int(np.sum(np.diff(mid_c.astype(np.int8)) == 1)) + int(mid_c[0])
+                if r_trans >= 2 and c_trans >= 2:
+                    return tok.text + "#"
+    return tok.text
+
+
+def _parse_chord_boxes_to_tokens(
+    raw_boxes: Sequence[OCRBox],
+    sp: float,
+    bw: Optional[np.ndarray] = None,
+    min_conf: float = 0.50,
+) -> list[ChordToken]:
+    """Split, merge, and validate chord symbol boxes into positioned :class:`ChordToken`s."""
+    pieces: list[tuple[str, float, float, float, float]] = []
+    for b in raw_boxes:
+        if b.confidence < min_conf:
+            continue
+        raw = b.text.replace("♯", "#").replace("♭", "b").replace("−", "-")
+        raw = re.sub(r"\s*/\s*", "/", raw)
+        total_len = len(raw)
+        if total_len == 0:
+            continue
+        box_w = max(1.0, b.x1 - b.x0)
+        for m in re.finditer(r"\S+", raw):
+            part = m.group(0).strip(".,;:()")
+            if not part:
+                continue
+            sx0 = b.x0 + (m.start() / total_len) * box_w
+            sx1 = b.x0 + (m.end() / total_len) * box_w
+            pieces.append((part, sx0, b.y0, max(sx0 + 1.0, sx1), b.y1))
+
+    if not pieces:
+        return []
+    pieces.sort(key=lambda p: p[1])
+
+    merged: list[tuple[str, float, float, float, float]] = []
+    for part, x0, y0, x1, y1 in pieces:
+        if merged:
+            pt, px0, py0, px1, py1 = merged[-1]
+            if (x0 - px1) <= 0.65 * sp and abs(0.5 * (y0 + y1) - 0.5 * (py0 + py1)) <= 0.8 * sp:
+                comb = normalize_chord_text(pt + part)
+                if comb and is_chord_symbol(comb) and (not is_chord_symbol(part) or pt.endswith("/")):
+                    merged[-1] = (comb, px0, min(py0, y0), x1, max(py1, y1))
+                    continue
+        merged.append((part, x0, y0, x1, y1))
+
+    out: list[ChordToken] = []
+    for part, x0, y0, x1, y1 in merged:
+        norm = normalize_chord_text(part)
+        parsed = parse_chord_symbol(norm)
+        if parsed is None:
+            continue
+        tok = ChordToken(parsed.display, x0, y0, x1, y1)
+        if bw is not None:
+            fixed = _check_adjacent_music_sharp(bw, tok, sp)
+            if fixed != tok.text:
+                p2 = parse_chord_symbol(fixed)
+                if p2 is not None:
+                    tok = ChordToken(p2.display, x0, y0, x1 + 0.8 * sp, y1)
+        out.append(tok)
+    return out
+
+
+def extract_raster_chord_tokens(
+    gray: np.ndarray,
+    bw: np.ndarray,
+    staves: Sequence[Staff],
+    *,
+    ocr_engine: Optional[OCREngine] = None,
+    min_conf: float = 0.50,
+) -> dict[int, list[ChordToken]]:
+    """Run raster OCR on the chord band directly above each top-of-system staff."""
+    if not staves:
+        return {}
+    engine = ocr_engine if ocr_engine is not None else get_ocr_engine()
+    if engine is None:
+        return {}
+
+    staves_sorted = sorted(staves, key=lambda s: s.top)
+    h_img, w_img = gray.shape[:2]
+    out: dict[int, list[ChordToken]] = {}
+
+    for idx, s in enumerate(staves_sorted):
+        if s.index > 0:
+            continue
+        sp = s.spacing
+        prev_s = staves_sorted[idx - 1] if idx > 0 else None
+        y1 = max(0, int(round(s.top - 0.85 * sp)))
+        y0 = max(0, int(round(s.top - 4.6 * sp)))
+        if prev_s is not None:
+            mid_gap = int(round(prev_s.bottom + 0.52 * (s.top - prev_s.bottom)))
+            y0 = max(y0, mid_gap)
+        if y1 - y0 < max(8, int(round(0.9 * sp))):
+            continue
+        x0 = max(0, int(round(s.x0 + 2.0 * sp)))
+        x1 = min(w_img, int(round(s.x1 + 1.0 * sp)))
+        if x1 - x0 < int(round(3.0 * sp)):
+            continue
+
+        band_bw = bw[y0:y1, x0:x1] > 0
+        if int(band_bw.sum()) < max(15, int(0.35 * sp * sp)):
+            continue
+
+        crop_gray = gray[y0:y1, x0:x1].copy()
+        n_lab, lab, stats, _ = cv2.connectedComponentsWithStats(band_bw.astype(np.uint8), connectivity=8)
+        bh = y1 - y0
+        for cid in range(1, n_lab):
+            cx, cy, cw, ch, _area = (int(v) for v in stats[cid])
+            if cy + ch >= bh - 1 and cw <= max(3, int(round(0.38 * sp))) and ch >= int(round(0.3 * sp)):
+                crop_gray[lab == cid] = 255
+
+        scale = 1.0
+        target_h = 44.0
+        if bh < target_h:
+            scale = min(3.0, target_h / max(1.0, float(bh)))
+            crop_gray = cv2.resize(crop_gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        pad = 16
+        crop_padded = cv2.copyMakeBorder(crop_gray, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+
+        raw_boxes = engine.recognize(crop_padded)
+        if not raw_boxes:
+            continue
+        page_boxes = [
+            OCRBox(
+                b.text,
+                x0 + (b.x0 - pad) / scale,
+                y0 + (b.y0 - pad) / scale,
+                x0 + (b.x1 - pad) / scale,
+                y0 + (b.y1 - pad) / scale,
+                b.confidence,
+            )
+            for b in raw_boxes
+        ]
+        chords = _parse_chord_boxes_to_tokens(page_boxes, sp, bw=bw, min_conf=min_conf)
+        if len(chords) == 1 and len(chords[0].text) == 1:
+            continue
+        if chords:
+            out[s.uid] = chords
+    return out
+
+
+def extract_pdf_chord_tokens(
+    pdf_path: Path,
+    page_index: int,
+    staves: Sequence[Staff],
+    scale: float,
+    *,
+    skew_degrees: float = 0.0,
+    page_shape: Optional[tuple[int, int]] = None,
+    x_offset: int = 0,
+) -> dict[int, list[ChordToken]]:
+    """Extract embedded PDF chord symbols above each top-of-system staff via PyMuPDF."""
+    if _fitz is None or not staves or pdf_path.suffix.lower() != ".pdf":
+        return {}
+    try:
+        fitz_doc = _fitz.open(str(pdf_path))
+    except Exception:
+        return {}
+    try:
+        if not (0 <= page_index < len(fitz_doc)):
+            return {}
+        page = fitz_doc[page_index]
+        rawdict = page.get_text("rawdict")
+    finally:
+        fitz_doc.close()
+
+    rot = abs(skew_degrees) >= 0.15 and page_shape is not None
+    rcx = (page_shape[1] / 2.0) if page_shape is not None else 0.0
+    rcy = (page_shape[0] / 2.0) if page_shape is not None else 0.0
+
+    spans: list[_PdfCharSpan] = []
+    for blk in rawdict.get("blocks", []):
+        if blk.get("type") != 0:
+            continue
+        for ln in blk.get("lines", []):
+            for sp_obj in ln.get("spans", []):
+                font = sp_obj.get("font", "")
+                if is_music_font(font):
+                    continue
+                size = float(sp_obj.get("size", 10.0)) * scale
+                for ch_obj in sp_obj.get("chars", []):
+                    c = ch_obj.get("c", "")
+                    if not c or c.isspace() or ord(c) < 32 or (0xE000 <= ord(c) <= 0xF8FF):
+                        continue
+                    bx0, by0, bx1, by1 = ch_obj["bbox"]
+                    x0, y0, x1, y1 = bx0 * scale, by0 * scale, bx1 * scale, by1 * scale
+                    if rot:
+                        cx_r, cy_r = _rotate_point((x0 + x1) / 2.0, (y0 + y1) / 2.0, rcx, rcy, skew_degrees)
+                        hw, hh = (x1 - x0) / 2.0, (y1 - y0) / 2.0
+                        x0, y0, x1, y1 = cx_r - hw, cy_r - hh, cx_r + hw, cy_r + hh
+                    if x_offset:
+                        x0 -= x_offset
+                        x1 -= x_offset
+                    spans.append(_PdfCharSpan(c, x0, y0, x1, y1, size, font))
+    if not spans:
+        return {}
+
+    staves_sorted = sorted(staves, key=lambda s: s.top)
+    out: dict[int, list[ChordToken]] = {}
+    for idx, s in enumerate(staves_sorted):
+        if s.index > 0:
+            continue
+        sp = s.spacing
+        prev_s = staves_sorted[idx - 1] if idx > 0 else None
+        y1 = s.top - 0.6 * sp
+        y0 = s.top - 4.6 * sp
+        if prev_s is not None:
+            y0 = max(y0, prev_s.bottom + 0.52 * (s.top - prev_s.bottom))
+        band = [
+            spn for spn in spans
+            if y0 <= spn.cy <= y1 and s.x0 + 1.5 * sp <= spn.cx <= s.x1 + 1.0 * sp
+        ]
+        if not band:
+            continue
+        band.sort(key=lambda spn: spn.x0)
+        boxes: list[OCRBox] = []
+        cur = [band[0]]
+        for spn in band[1:]:
+            prev = cur[-1]
+            if (spn.x0 - prev.x1) <= max(0.28 * min(prev.size, spn.size), 0.22 * sp) and abs(spn.cy - prev.cy) <= 0.7 * sp:
+                cur.append(spn)
+            else:
+                boxes.append(OCRBox(
+                    "".join(c.char for c in cur),
+                    min(c.x0 for c in cur), min(c.y0 for c in cur),
+                    max(c.x1 for c in cur), max(c.y1 for c in cur),
+                    1.0,
+                ))
+                cur = [spn]
+        boxes.append(OCRBox(
+            "".join(c.char for c in cur),
+            min(c.x0 for c in cur), min(c.y0 for c in cur),
+            max(c.x1 for c in cur), max(c.y1 for c in cur),
+            1.0,
+        ))
+        chords = _parse_chord_boxes_to_tokens(boxes, sp, min_conf=0.0)
+        if len(chords) == 1 and len(chords[0].text) == 1:
+            continue
+        if chords:
+            out[s.uid] = chords
+    return out
+
+
+def attach_chords_to_staff_result(
+    res,
+    chords: Sequence[ChordToken],
+    *,
+    add_marks: bool = True,
+) -> bool:
+    """Attach positioned ``chords`` onto the nearest note items in ``res.items``."""
+    if not chords:
+        return False
+    note_items = [it for it in res.items if it.kind == "note"]
+    if not note_items:
+        return False
+    sp = res.staff.spacing
+    max_dist = 2.4 * sp
+    attached = False
+    for ch in chords:
+        best = min(note_items, key=lambda it: abs(it.x - ch.cx))
+        if abs(best.x - ch.cx) <= max_dist and best.chord is None:
+            best.chord = ch.text
+            attached = True
+            if add_marks:
+                res.marks.append({
+                    "kind": "chord",
+                    "bbox": (int(round(ch.x0)), int(round(ch.y0)), int(round(ch.x1)), int(round(ch.y1))),
+                    "label": ch.text,
                     "conf": 1.0,
                 })
     return attached

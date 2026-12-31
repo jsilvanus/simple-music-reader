@@ -20,6 +20,7 @@ import numpy as np
 
 from .backends import RecognitionOptions, RecognitionResult
 from .backends.classical import ClassicalBackend
+from .chords import chord_midi_pitches, score_uses_finnish_h
 from .cv.lyrics_ocr import OCRBox, set_custom_ocr_engine
 from .debug import annotate
 from .edit import (
@@ -29,6 +30,7 @@ from .edit import (
     nudge_pitch,
     parse_event_id,
     set_accidental,
+    set_chord,
     set_duration,
     set_lyric,
     set_pitch,
@@ -306,6 +308,7 @@ def serialize_score(score: Score) -> dict[str, Any]:
                                 "graces": [_serialize_pitch(g) for g in e.graces],
                                 "fermata": e.fermata,
                                 "lyrics": list(e.lyrics),
+                                "chord": e.chord,
                             }
                             for e in m.events
                         ],
@@ -413,6 +416,7 @@ def deserialize_score(data: dict[str, Any]) -> Score:
                             graces=[g for g in (_deserialize_pitch(gp) for gp in (e.get("graces") or [])) if g is not None],
                             fermata=bool(e.get("fermata", False)),
                             lyrics=[str(s) for s in (e.get("lyrics") or [])],
+                            chord=str(e["chord"]) if e.get("chord") else None,
                         )
                         for e in (m.get("events") or [])
                     ],
@@ -472,6 +476,36 @@ class MobileSession:
 
     def _build_sync_payload(self, score: Score) -> dict[str, Any]:
         midi_bytes = export_midi_bytes(score, tempo_bpm=self.tempo_bpm, title=self.title)
+        chord_events = [
+            e.chord
+            for v in score.voices[:1]
+            for e in v.events()
+            if e.chord
+        ]
+        has_chords = bool(chord_events)
+        chord_channel = _midi_channel_zero_based(len(score.voices)) if has_chords else None
+        chord_timemap: list[dict[str, Any]] = []
+        if has_chords and score.voices:
+            ms_per_whole = (4.0 * 60_000.0) / float(self.tempo_bpm)
+            finnish_h = score_uses_finnish_h(chord_events)
+            timed_chords: list[tuple[float, str]] = []
+            cur_w = Fraction(0)
+            for ev in score.voices[0].events():
+                if ev.chord:
+                    timed_chords.append((float(cur_w) * ms_per_whole, ev.chord))
+                cur_w += ev.duration
+            total_ms = float(cur_w) * ms_per_whole
+            for idx_c, (start_ms, ch_str) in enumerate(timed_chords):
+                end_ms = timed_chords[idx_c + 1][0] if idx_c + 1 < len(timed_chords) else total_ms
+                if end_ms <= start_ms:
+                    continue
+                for pm in chord_midi_pitches(ch_str, finnish_h=finnish_h):
+                    chord_timemap.append({
+                        "channel": chord_channel,
+                        "midi": pm,
+                        "start_ms": round(start_ms, 2),
+                        "end_ms": round(max(start_ms + 10.0, end_ms - 10.0), 2),
+                    })
         return _json_safe({
             "notation": score.notation,
             "title": self.title,
@@ -483,6 +517,9 @@ class MobileSession:
                 for p in score.pages
             ],
             "voices": _serialize_voices(score),
+            "has_chords": has_chords,
+            "chord_channel": chord_channel,
+            "chord_timemap": chord_timemap,
             "musicxml": export(score, "musicxml", title=self.title),
             "abc": export(score, "abc", title=self.title),
             "gabc": export(score, "gabc", title=self.title),
@@ -582,6 +619,8 @@ class MobileSession:
                 str(op.get("text", "")),
                 verse=int(op.get("verse", 0)),
             )
+        elif action == "set_chord":
+            set_chord(score, op["event_id"], op.get("chord"))
         elif action == "insert_note":
             if "after_event_id" in op and ("voice_idx" not in op or "measure_idx" not in op):
                 vi, mi, ei = parse_event_id(op["after_event_id"])

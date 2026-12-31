@@ -363,9 +363,19 @@ class ClassicalBackend:
                     f"staff spacing is only {sp_med:.1f} px; recognition will be unreliable (try a higher --dpi)", Source(pno)))
             groups = cvstaff.group_systems(r_staves, r_bw)
             region_lyrics: dict[int, list[list[LyricToken]]] = {}
+            region_chords: dict[int, list[cvlyrics.ChordToken]] = {}
             if not skip_auto_lyrics:
                 if lyrics_mode in ("auto", "pdf") and src_path.suffix.lower() == ".pdf" and analysis.n_text > 0:
                     region_lyrics = cvlyrics.extract_pdf_lyric_lines(
+                        src_path,
+                        local_pidx,
+                        r_staves,
+                        dpi / 72.0,
+                        skew_degrees=skew,
+                        page_shape=gray.shape[:2],
+                        x_offset=x_off,
+                    )
+                    region_chords = cvlyrics.extract_pdf_chord_tokens(
                         src_path,
                         local_pidx,
                         r_staves,
@@ -378,6 +388,10 @@ class ClassicalBackend:
                     ocr_lines = cvlyrics.extract_raster_lyric_lines(r_gray, r_bw, r_staves)
                     if ocr_lines:
                         region_lyrics = ocr_lines
+                if lyrics_mode == "ocr" or (lyrics_mode == "auto" and not region_chords):
+                    ocr_chords = cvlyrics.extract_raster_chord_tokens(r_gray, r_bw, r_staves)
+                    if ocr_chords:
+                        region_chords = ocr_chords
             for a, b in zip(r_staves, r_staves[1:]):
                 if a.system != b.system and (b.top - a.bottom) < 9 * a.spacing:
                     if len(groups[a.system]) >= 2 and len(groups[b.system]) >= 2:
@@ -399,6 +413,7 @@ class ClassicalBackend:
                 results = []
                 for s in group:
                     staff_lyric_lines = region_lyrics.get(s.uid, [])
+                    staff_chords = region_chords.get(s.uid, [])
                     is_chant = options.notation == "chant" or (options.notation == "auto" and len(s.lines) == 4)
                     if is_chant:
                         score.notation = "chant"
@@ -418,8 +433,15 @@ class ClassicalBackend:
                                 [LyricToken(t.text, t.x0 + x_off, t.y0, t.x1 + x_off, t.y1) for t in line]
                                 for line in staff_lyric_lines
                             ]
+                        if staff_chords:
+                            staff_chords = [
+                                cvlyrics.ChordToken(c.text, c.x0 + x_off, c.y0, c.x1 + x_off, c.y1)
+                                for c in staff_chords
+                            ]
                     if staff_lyric_lines:
                         r._lyric_lines = staff_lyric_lines  # type: ignore[attr-defined]
+                    if staff_chords:
+                        cvlyrics.attach_chords_to_staff_result(r, staff_chords)
                     s.system = si
                     s.uid = uid_counter
                     uid_counter += 1

@@ -38,6 +38,7 @@ const state = {
   editOpen: false,
   mutedVoices: new Set(),
   soloVoice: null,
+  chordsMuted: false,
   isDark: null,
   rafId: null,
   scrubbing: false,
@@ -94,16 +95,18 @@ function getVoice0NoteIds(payload) {
     .map((ev) => ev.id);
 }
 
-function shortVoiceChipLabel(voice) {
+function shortVoiceChipLabel(voice, totalVoices) {
   const lbl = (voice.label || "").trim();
   if (/^(Soprano|Alto|Tenor|Bass)$/i.test(lbl)) return lbl[0].toUpperCase();
+  if (totalVoices === 1) return lbl || "Melody";
   if (lbl.length <= 3) return lbl;
   return `V${voice.index + 1}`;
 }
 
 function renderVoiceChips() {
   const voices = state.payload?.voices || [];
-  if (voices.length <= 1) {
+  const hasChords = Boolean(state.payload?.has_chords && state.payload?.chord_channel != null);
+  if (voices.length <= 1 && !hasChords) {
     el.voiceBar.hidden = true;
     el.voiceChips.replaceChildren();
     return;
@@ -118,7 +121,7 @@ function renderVoiceChips() {
     const isSolo = state.soloVoice === v.index;
     btn.classList.toggle("is-muted", isMuted);
     btn.classList.toggle("is-solo", isSolo);
-    btn.textContent = shortVoiceChipLabel(v);
+    btn.textContent = shortVoiceChipLabel(v, voices.length);
     btn.setAttribute("aria-pressed", String(!isMuted));
     btn.setAttribute("aria-label", `${v.label}${isMuted ? " (muted)" : ""}${isSolo ? " (solo)" : ""}`);
     btn.title = `${v.label}: tap to mute, hold to solo`;
@@ -146,6 +149,22 @@ function renderVoiceChips() {
     });
     frag.appendChild(btn);
   }
+  if (hasChords) {
+    const cbtn = document.createElement("button");
+    cbtn.type = "button";
+    cbtn.className = "voice-chip voice-chip--chords";
+    cbtn.classList.toggle("is-muted", state.chordsMuted);
+    cbtn.textContent = "Chords";
+    cbtn.setAttribute("aria-pressed", String(!state.chordsMuted));
+    cbtn.setAttribute("aria-label", `Chords${state.chordsMuted ? " (muted)" : " (on)"}`);
+    cbtn.title = "Toggle chord accompaniment playback";
+    cbtn.addEventListener("click", () => {
+      state.chordsMuted = !state.chordsMuted;
+      renderVoiceChips();
+      syncAudioVoiceMutes();
+    });
+    frag.appendChild(cbtn);
+  }
   el.voiceChips.replaceChildren(frag);
 }
 
@@ -153,6 +172,9 @@ function syncAudioVoiceMutes() {
   const voices = state.payload?.voices || [];
   for (const v of voices) {
     audio.setChannelMuted(v.channel, state.mutedVoices.has(v.index));
+  }
+  if (state.payload?.has_chords && state.payload?.chord_channel != null) {
+    audio.setChannelMuted(state.payload.chord_channel, state.chordsMuted);
   }
   if (state.viewMode === "modern") {
     verovioRenderer.applyVoiceMutes(state.mutedVoices);
@@ -213,7 +235,8 @@ function updateEditSelectionInfo() {
     return;
   }
   const pitchText = ev.kind === "note" ? ev.pitch : "Rest";
-  el.editLabel.textContent = `${ev.voice_label || "Voice"} · m.${ev.measure + 1} · ${pitchText} (${ev.duration})`;
+  const chordTag = ev.chord ? ` · [${ev.chord}]` : "";
+  el.editLabel.textContent = `${ev.voice_label || "Voice"} · m.${ev.measure + 1} · ${pitchText} (${ev.duration})${chordTag}`;
   el.lyricInput.value = ev.lyrics?.[0] || "";
   for (const b of el.editPanel.querySelectorAll(".dur-btn")) {
     b.setAttribute("aria-pressed", String(b.dataset.dur === ev.duration));

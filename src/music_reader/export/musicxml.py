@@ -5,6 +5,7 @@ from __future__ import annotations
 from fractions import Fraction
 from xml.etree import ElementTree as ET
 
+from ..chords import parse_chord_symbol, score_uses_finnish_h
 from ..ir import Score
 
 _TYPES = {Fraction(1): "whole", Fraction(1, 2): "half", Fraction(1, 4): "quarter", Fraction(1, 8): "eighth",
@@ -43,7 +44,33 @@ def _midi_channel(voice_idx: int) -> int:
     return ch + 1 if ch >= 10 else ch
 
 
-def _write_part(root: ET.Element, part_id: str, voice_idx: int, voice, score: Score) -> None:
+def _write_harmony(me: ET.Element, chord_text: str, *, finnish_h: bool = False) -> None:
+    parsed = parse_chord_symbol(chord_text, finnish_h=finnish_h)
+    if parsed is None:
+        return
+    h = ET.SubElement(me, "harmony", placement="above")
+    rt = ET.SubElement(h, "root")
+    # Preserve Finnish "H" display text cleanly via root-step text attribute when supported,
+    # while keeping valid MusicXML 4.0 root-step ("B").
+    if parsed.uses_finnish_h and parsed.display.startswith("H"):
+        ET.SubElement(rt, "root-step", text="H").text = parsed.root_step
+    else:
+        ET.SubElement(rt, "root-step").text = parsed.root_step
+    if parsed.root_alter:
+        ET.SubElement(rt, "root-alter").text = str(parsed.root_alter)
+    kind_attrib = {"text": parsed.kind_text} if parsed.kind_text else {"text": ""}
+    ET.SubElement(h, "kind", **kind_attrib).text = parsed.kind
+    if parsed.bass_step is not None:
+        bs = ET.SubElement(h, "bass")
+        if parsed.uses_finnish_h and "/H" in parsed.display:
+            ET.SubElement(bs, "bass-step", text="H").text = parsed.bass_step
+        else:
+            ET.SubElement(bs, "bass-step").text = parsed.bass_step
+        if parsed.bass_alter:
+            ET.SubElement(bs, "bass-alter").text = str(parsed.bass_alter)
+
+
+def _write_part(root: ET.Element, part_id: str, voice_idx: int, voice, score: Score, *, finnish_h: bool = False) -> None:
     part = ET.SubElement(root, "part", id=part_id)
     meter = score.meter
     measures = voice.measures if voice else []
@@ -96,6 +123,8 @@ def _write_part(root: ET.Element, part_id: str, voice_idx: int, voice, score: Sc
             ET.SubElement(dr, "sound", segno="segno")
         run = 0  # events of the open tuplet still to come
         for e_idx, e in enumerate(m.events):
+            if e.chord:
+                _write_harmony(me, e.chord, finnish_h=finnish_h)
             base_id = f"v{voice_idx}-m{idx}-e{e_idx}"
             for g_idx, g in enumerate(e.graces):  # a grace note has no duration; MusicXML wants it in front of the note it leans on
                 gn = ET.SubElement(me, "note", id=f"{base_id}-g{g_idx}")
@@ -214,8 +243,11 @@ def export_musicxml(score: Score, title: str | None = None, midi_program: int = 
         mi = ET.SubElement(sp, "midi-instrument", id=iid)
         ET.SubElement(mi, "midi-channel").text = str(_midi_channel(v_idx))
         ET.SubElement(mi, "midi-program").text = str(midi_program)
+    finnish_h = score_uses_finnish_h(
+        [e.chord for v in voices if v is not None for e in v.events() if e.chord]
+    )
     for v_idx, voice in enumerate(voices):
-        _write_part(root, f"P{v_idx + 1}", v_idx, voice, score)
+        _write_part(root, f"P{v_idx + 1}", v_idx, voice, score, finnish_h=finnish_h)
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'

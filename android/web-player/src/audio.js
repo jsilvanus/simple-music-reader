@@ -87,11 +87,19 @@ class WebAudioPolyFallback {
     return this.ctx;
   }
 
-  load(timemap, durationMs) {
+  load(timemap, durationMs, chordTimemap = []) {
     const wasPlaying = this.playing;
     const prevPos = this.getCurrentTimeMs();
     this._stopAllVoices();
-    this.spans = coalesceTiedNotes(timemap);
+    const noteSpans = coalesceTiedNotes(timemap);
+    const chordSpans = (chordTimemap || []).map((c, idx) => ({
+      id: `chord-${idx}`,
+      channel: c.channel ?? 1,
+      midi: c.midi,
+      start_ms: c.start_ms,
+      end_ms: c.end_ms,
+    }));
+    this.spans = noteSpans.concat(chordSpans).sort((a, b) => a.start_ms - b.start_ms);
     this.durationMs = Math.max(
       durationMs || 0,
       this.spans.reduce((mx, s) => Math.max(mx, s.end_ms), 0)
@@ -394,7 +402,7 @@ export class AudioPlayerEngine {
     const maxMs = timemap.reduce((mx, row) => Math.max(mx, Number(row.end_ms || 0)), 0);
     this.durationMs = maxMs;
 
-    this.fallback.load(timemap, maxMs);
+    this.fallback.load(timemap, maxMs, payload.chord_timemap || []);
     this.fallback.setRate(this.targetTempoBpm / this.baseTempoBpm);
 
     if (this.mode === "spessasynth" && this.seq && this._currentMidiB64) {

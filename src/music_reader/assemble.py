@@ -207,7 +207,7 @@ def build_voice(
                            accidental=it.accidental, dots=it.dots, tie_start=it.tie_start,
                            slur_start=it.slur_start, slur_stop=it.slur_stop,
                            confidence=it.conf, source=src, tuplet=it.tuplet, fermata=it.fermata,
-                           lyrics=list(it.lyrics))
+                           lyrics=list(it.lyrics), chord=it.chord)
                 for g in it.graces:  # sounding pitch under the key and the bar so far; a grace note changes neither
                     gd = base + g.pos
                     gstep = "CDEFGAB"[gd % 7]

@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
 
+from ..chords import chord_midi_pitches, score_uses_finnish_h
 from ..ir import Event, Score, Voice
 
 PPQN = 480  # ticks per quarter note
@@ -116,6 +117,9 @@ def export_midi_bytes(
     program: int = 52,
     velocity: int = 84,
     voices: Sequence[int] | None = None,
+    include_chords: bool = True,
+    chord_program: int = 0,
+    chord_velocity: int = 54,
     title: str | None = None,
 ) -> bytes:
     """Export ``score`` to Standard MIDI File (Format 1) bytes with one channel per voice.
@@ -209,6 +213,38 @@ def export_midi_bytes(
             trk_evs.append((t_end, 2, bytes([0x80 | ch, held_midi, 0])))
 
         tracks.append(_wrap_track(trk_evs))
+
+    # Optional dedicated Chords accompaniment track on its own MIDI channel so the player
+    # can toggle chord accompaniment on/off live without re-rendering MIDI.
+    if include_chords and score.voices:
+        chord_events: list[tuple[Fraction, str]] = []
+        total_dur = Fraction(0)
+        v0 = score.voices[0]
+        cur_w = Fraction(0)
+        for _eid, ev in _iter_voice_events_with_ids(v0, 0):
+            if ev.chord:
+                chord_events.append((cur_w, ev.chord))
+            cur_w += ev.duration
+        total_dur = cur_w
+        if chord_events:
+            finnish_h = score_uses_finnish_h([c for _, c in chord_events])
+            chord_ch = _midi_channel_zero_based(len(score.voices))
+            c_prog = max(0, min(127, int(chord_program)))
+            c_vel = max(1, min(127, int(chord_velocity)))
+            chord_trk: list[tuple[int, int, bytes]] = [
+                (0, 0, _meta_event(0x03, b"Chords")),
+                (0, 1, bytes([0xC0 | chord_ch, c_prog])),
+            ]
+            for idx_c, (start_w, ch_str) in enumerate(chord_events):
+                end_w = chord_events[idx_c + 1][0] if idx_c + 1 < len(chord_events) else total_dur
+                if end_w <= start_w:
+                    continue
+                t0 = int(round(float(start_w * 4 * PPQN)))
+                t1 = max(t0 + 1, int(round(float(end_w * 4 * PPQN))) - 4)
+                for pm in chord_midi_pitches(ch_str, finnish_h=finnish_h):
+                    chord_trk.append((t0, 3, bytes([0x90 | chord_ch, pm, c_vel])))
+                    chord_trk.append((t1, 2, bytes([0x80 | chord_ch, pm, 0])))
+            tracks.append(_wrap_track(chord_trk))
 
     header = b"MThd" + struct.pack(">IHHH", 6, 1, len(tracks), PPQN)
     return header + b"".join(tracks)

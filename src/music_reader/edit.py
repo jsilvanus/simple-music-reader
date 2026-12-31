@@ -100,6 +100,7 @@ def event_map(score: Score) -> dict[str, dict[str, Any]]:
                     "accidental": ev.accidental,
                     "confidence": ev.confidence,
                     "lyrics": list(ev.lyrics),
+                    "chord": ev.chord,
                     "source": src,
                 }
     return out
@@ -218,6 +219,14 @@ def set_lyric(score: Score, event_id: str, text: str, *, verse: int = 0) -> Even
     while len(ev.lyrics) <= verse:
         ev.lyrics.append("")
     ev.lyrics[verse] = text
+    return ev
+
+
+def set_chord(score: Score, event_id: str, chord: str | None) -> Event:
+    """Set or clear the chord symbol attached to an event."""
+    _vi, _m, _ei, ev = _resolve(score, event_id)
+    cleaned = chord.strip() if chord else ""
+    ev.chord = cleaned or None
     return ev
 
 

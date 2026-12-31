@@ -544,6 +544,7 @@ class Item:
     segno: bool = False
     fine: bool = False
     lyrics: list[str] = field(default_factory=list)
+    chord: Optional[str] = None
     key_fifths: Optional[int] = None
     clef: Optional[str] = None
     meter: Optional[str] = None
@@ -2581,6 +2582,25 @@ def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res
         if d_stem is not None:
             stem, tip_len, tip_pt = d_stem, d_len, d_tip
     flags = _count_flags(c, h, stem, tip_pt, sp, col_heads=col_heads) if stem else 0
+    # A chord symbol printed above the staff (e.g. "Em", "Hm", "D") can touch the top of a
+    # single-note upward stem, stretching the stem above 4.0*sp into the chord band where letter
+    # strokes mimic 8th/16th flags. Verify no flag exists near a normal stem tip before keeping flags.
+    if (
+        flags > 0
+        and stem == "up"
+        and c is not None
+        and tip_pt is not None
+        and not both_stems
+        and not has_vertical_peer
+        and c.w <= 3.2 * sp
+        and (h.cy - tip_pt[1]) >= 4.0 * sp
+        and tip_pt[1] <= staff.top - 1.4 * sp
+    ):
+        sx = tip_pt[0]
+        y_norm_tip = max(float(c.y0), h.cy - 3.0 * sp)
+        norm_flags = _count_flags(c, h, "up", (sx, y_norm_tip), sp, col_heads=col_heads)
+        if norm_flags == 0:
+            flags = 0
     if stem is None:
         # On upscaled or slightly bold scores, a whole note sitting on a staff line can have its inner
         # oval partially closed (ink >= 0.80), but its wide oval aspect ratio (w >= 1.40 sp, w >= 1.35*h)
