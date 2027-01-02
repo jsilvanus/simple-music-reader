@@ -44,6 +44,7 @@ const state = {
   mutedVoices: new Set(),
   soloVoice: null,
   chordsMuted: false,
+  followRepeats: true,
   isDark: null,
   rafId: null,
   scrubbing: false,
@@ -100,10 +101,33 @@ function getVoice0NoteIds(payload) {
     .map((ev) => ev.id);
 }
 
+function getActiveTimemap() {
+  const p = state.payload;
+  if (!p) return [];
+  if (!state.followRepeats && Array.isArray(p.timemap_no_repeats)) {
+    return p.timemap_no_repeats;
+  }
+  return Array.isArray(p.timemap) ? p.timemap : [];
+}
+
+function getAudioPayloadForCurrentMode(payload) {
+  if (!payload) return payload;
+  if (!state.followRepeats && payload.midi_b64_no_repeats) {
+    return {
+      ...payload,
+      midi_b64: payload.midi_b64_no_repeats,
+      timemap: payload.timemap_no_repeats || payload.timemap,
+      chord_timemap: payload.chord_timemap_no_repeats || payload.chord_timemap,
+    };
+  }
+  return payload;
+}
+
 function renderVoiceChips() {
   const voices = state.payload?.voices || [];
   const hasChords = Boolean(state.payload?.has_chords && state.payload?.chord_channel != null);
-  if (voices.length <= 1 && !hasChords) {
+  const hasRepeats = Boolean(state.payload?.has_repeats);
+  if (voices.length <= 1 && !hasChords && !hasRepeats) {
     el.tracksWrap.hidden = true;
     el.tracksList.replaceChildren();
     el.tracksFooter.hidden = true;
@@ -116,7 +140,7 @@ function renderVoiceChips() {
   const activeCount = totalTracks - mutedCount;
   const baseLabel = voices.length > 1 ? "Voices" : "Tracks";
   el.tracksLabel.textContent = mutedCount > 0 ? `${baseLabel} ${activeCount}/${totalTracks}` : baseLabel;
-  el.btnTracks.classList.toggle("has-muted", mutedCount > 0);
+  el.btnTracks.classList.toggle("has-muted", mutedCount > 0 || (hasRepeats && !state.followRepeats));
   el.tracksFooter.hidden = mutedCount === 0;
 
   const frag = document.createDocumentFragment();
@@ -173,6 +197,39 @@ function renderVoiceChips() {
       syncAudioVoiceMutes();
     });
     row.appendChild(cbtn);
+    frag.appendChild(row);
+  }
+
+  if (hasRepeats) {
+    const hr = document.createElement("hr");
+    hr.className = "tracks-divider";
+    hr.setAttribute("aria-hidden", "true");
+    frag.appendChild(hr);
+
+    const row = document.createElement("div");
+    row.className = "track-row";
+    const rbtn = document.createElement("button");
+    rbtn.type = "button";
+    rbtn.className = "track-toggle";
+    rbtn.classList.toggle("is-muted", !state.followRepeats);
+    rbtn.textContent = "Follow repeats";
+    rbtn.setAttribute("aria-pressed", String(state.followRepeats));
+    rbtn.addEventListener("click", () => {
+      state.followRepeats = !state.followRepeats;
+      const wasPlaying = audio.isPlaying;
+      audio.stop();
+      audio.loadScore(getAudioPayloadForCurrentMode(state.payload), { preserveTime: false });
+      syncAudioVoiceMutes();
+      updateScrubberFromTime(0);
+      getActiveRenderer().setPlayingIds([], { autoScroll: false });
+      renderVoiceChips();
+      if (wasPlaying) {
+        audio.play().then(syncTransportUi);
+      } else {
+        syncTransportUi();
+      }
+    });
+    row.appendChild(rbtn);
     frag.appendChild(row);
   }
 
@@ -286,8 +343,8 @@ function selectNote(eventId, { seek = false, openEdit = false, notifyKotlin = tr
     }
   }
 
-  if (seek && eventId && state.payload?.timemap) {
-    const row = state.payload.timemap.find((r) => r.id === eventId);
+  if (seek && eventId) {
+    const row = getActiveTimemap().find((r) => r.id === eventId);
     if (row) {
       audio.seekMs(row.start_ms);
       updateScrubberFromTime(row.start_ms);
@@ -396,7 +453,7 @@ async function loadScore(payloadOrJsonStr) {
   updateHeaderMeta();
   renderVoiceChips();
   syncTempoSelect(payload.tempo_bpm || 100);
-  audio.loadScore(payload, { preserveTime: false });
+  audio.loadScore(getAudioPayloadForCurrentMode(payload), { preserveTime: false });
   syncAudioVoiceMutes();
   updateScrubberFromTime(0);
   updateEditSelectionInfo();
@@ -409,7 +466,7 @@ async function updateScore(payloadOrJsonStr) {
   state.payload = payload;
   updateHeaderMeta();
   renderVoiceChips();
-  audio.loadScore(payload, { preserveTime: true });
+  audio.loadScore(getAudioPayloadForCurrentMode(payload), { preserveTime: true });
   syncAudioVoiceMutes();
 
   if (state.selectedEventId && !payload.events?.[state.selectedEventId]) {
@@ -455,7 +512,7 @@ function startPlaybackLoop() {
     updateScrubberFromTime(nowMs);
 
     const activeIds = [];
-    const tmap = state.payload?.timemap || [];
+    const tmap = getActiveTimemap();
     for (const row of tmap) {
       if (row.kind !== "note") continue;
       if (state.mutedVoices.has(row.voice)) continue;
@@ -491,6 +548,30 @@ function wireUiEvents() {
 
   el.btnEditToggle.addEventListener("click", () => setEditOpen(!state.editOpen));
   el.btnEditClose.addEventListener("click", () => setEditOpen(false));
+
+  // Long-press on the score title requests the native Rename Score dialog
+  let titleHoldTimer = null;
+  const clearTitleHold = () => {
+    if (titleHoldTimer !== null) {
+      clearTimeout(titleHoldTimer);
+      titleHoldTimer = null;
+    }
+  };
+  el.title.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    clearTitleHold();
+    titleHoldTimer = window.setTimeout(() => {
+      titleHoldTimer = null;
+      try {
+        window.AndroidBridge?.onRequestRename?.();
+      } catch (err) {
+        console.warn("AndroidBridge.onRequestRename error:", err);
+      }
+    }, 450);
+  });
+  el.title.addEventListener("pointerup", clearTitleHold);
+  el.title.addEventListener("pointercancel", clearTitleHold);
+  el.title.addEventListener("pointerleave", clearTitleHold);
 
   // Voices & Chords popover dropdown (native Popover API + fallback for older WebViews)
   const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");

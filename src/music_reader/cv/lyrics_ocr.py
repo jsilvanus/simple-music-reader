@@ -454,7 +454,10 @@ def split_ocr_box_to_tokens(box: OCRBox, min_conf: float = 0.55) -> list[LyricTo
     - Tight hyphenated syllables like ``"Bo-go-ro"`` -> ``["Bo-", "go-", "ro"]``
     - Melisma underscores like ``"tse___Die"`` -> ``["tse", "Die"]``
     """
-    if box.confidence < min_conf:
+    raw_stripped = box.text.strip()
+    _SINGLE_VOWEL_CHARS = frozenset("aeiouyäöåAEIOUYÄÖÅ0°◦")
+    eff_min_conf = min(min_conf, 0.25) if (len(raw_stripped) <= 2 and any(ch in _SINGLE_VOWEL_CHARS for ch in raw_stripped)) else min_conf
+    if box.confidence < eff_min_conf:
         return []
     raw = box.text.replace("—", "-").replace("–", "-").replace("−", "-")
     # CJK OCR models (RapidOCR default) frequently read a standalone lyric hyphen "-" as "一" (U+4E00).
@@ -502,15 +505,15 @@ def split_ocr_box_to_tokens(box: OCRBox, min_conf: float = 0.55) -> list[LyricTo
         if not cleaned:
             continue
         # OCR engines (both RapidOCR and ML Kit) commonly read a standalone serif lowercase "o"
-        # syllable (e.g. Finnish "o - dot - taa") as digit "0". Verses start at 1, never 0.
-        if cleaned in ("0", "0-", "0,", "0.", "0;", "0:"):
+        # syllable (e.g. Finnish "o - dot - taa") as digit "0" or degree symbol "°".
+        if cleaned in ("0", "0-", "0,", "0.", "0;", "0:", "°", "°-", "◦", "◦-"):
             cleaned = "o" + cleaned[1:]
         # Short low-confidence garbage filter (e.g. stray stem read as "TL", "KT", "C", "L1")
         alpha_only = "".join(ch for ch in cleaned if ch.isalpha())
         if cleaned != "-":
             if not alpha_only:
                 continue
-            if len(alpha_only) <= 2 and cleaned.isupper() and box.confidence < 0.85:
+            if len(alpha_only) <= 2 and cleaned.isupper() and alpha_only not in _SINGLE_VOWELS and box.confidence < 0.85:
                 continue
             if len(alpha_only) == 1 and alpha_only not in _SINGLE_VOWELS and box.confidence < 0.75:
                 continue
@@ -611,6 +614,10 @@ def group_tokens_to_lyric_lines(
                 t = t2
             if is_non_lyric_token(t):
                 continue
+            # Mid-sentence standalone "O" / "O-" is an OCR capitalization of lowercase serif "o"
+            # (e.g. "Kris-tus, o - dot-taa"); keep uppercase at line start or after sentence end.
+            if t in ("O", "O-") and merged and merged[-1].text[-1] not in ".?!":
+                t = "o" + t[1:]
             merged.append(LyricToken(t, tok.x0, tok.y0, tok.x1, tok.y1))
 
         # Strip leading standalone verse numbers if any survived
@@ -1001,6 +1008,103 @@ def crop_and_clean_lyric_band(
     return crop_padded, (crop_x0, crop_y0, crop_x1, crop_y1), scale, pad
 
 
+def _recover_isolated_o_tokens(
+    lines: list[list[LyricToken]],
+    bw: np.ndarray,
+    sp: float,
+) -> list[list[LyricToken]]:
+    """Recover a solitary lowercase ``o`` syllable dropped by OCR in wide whitespace.
+
+    Mobile OCR models (e.g. Google ML Kit) frequently drop a solitary 1-character serif
+    ``o`` sitting between two spaced tokens (such as Virsikirja 11 ``Kris-tus,  o  -  dot-taa``).
+    We inspect wide gaps on each lyric row for an isolated, symmetric single-hole oval glyph
+    aligned to the lyric baseline — the exact topology of lowercase ``o``.
+    """
+    if not lines or bw is None or bw.size == 0:
+        return lines
+    h_img, w_img = bw.shape[:2]
+    out: list[list[LyricToken]] = []
+    for line in lines:
+        if len(line) < 2:
+            out.append(list(line))
+            continue
+        fixed: list[LyricToken] = [line[0]]
+        for idx in range(len(line) - 1):
+            a = fixed[-1]
+            b = line[idx + 1]
+            gx0 = max(0, int(round(a.x1 + 0.35 * sp)))
+            gx1 = min(w_img, int(round(b.x0 - 0.35 * sp)))
+            if gx1 - gx0 >= int(round(1.8 * sp)):
+                row_y0 = max(0, int(round(min(a.y0, b.y0) - 0.1 * sp)))
+                row_y1 = min(h_img, int(round(max(a.y1, b.y1) + 0.1 * sp)))
+                row_h = row_y1 - row_y0
+                if row_h >= 6:
+                    gap = (bw[row_y0:row_y1, gx0:gx1] > 0).astype(np.uint8)
+                    gap_w = gx1 - gx0
+                    n_cc, lab, stats, _ = cv2.connectedComponentsWithStats(gap, connectivity=8)
+                    letter_cands: list[tuple[int, int, int, int, int]] = []
+                    has_other_letter = False
+                    for cid in range(1, n_cc):
+                        cx = int(stats[cid, cv2.CC_STAT_LEFT])
+                        cy = int(stats[cid, cv2.CC_STAT_TOP])
+                        cw = int(stats[cid, cv2.CC_STAT_WIDTH])
+                        ch = int(stats[cid, cv2.CC_STAT_HEIGHT])
+                        area = int(stats[cid, cv2.CC_STAT_AREA])
+                        if area <= 3 or cx == 0 or cx + cw >= gap_w:
+                            continue
+                        # Ignore tiny hyphens/punctuation (handled by _recover_printed_hyphens)
+                        if ch <= max(4, int(round(0.32 * row_h))):
+                            continue
+                        if not (0.36 * row_h <= ch <= 0.88 * row_h and 0.50 * sp <= ch <= 1.75 * sp):
+                            has_other_letter = True
+                            break
+                        aspect = cw / max(1.0, float(ch))
+                        if not (0.62 <= aspect <= 1.32):
+                            has_other_letter = True
+                            break
+                        # Check exact lowercase 'o' topology: 1 centered interior white hole + balanced symmetry
+                        comp_mask = (lab[cy : cy + ch, cx : cx + cw] == cid).astype(np.uint8)
+                        padded = cv2.copyMakeBorder(comp_mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+                        inv = (padded == 0).astype(np.uint8)
+                        n_h, hlab, hstats, hcent = cv2.connectedComponentsWithStats(inv, connectivity=4)
+                        bg_label = int(hlab[0, 0])
+                        holes = [
+                            hid for hid in range(1, n_h)
+                            if hid != bg_label and int(hstats[hid, cv2.CC_STAT_AREA]) >= max(3, int(0.06 * cw * ch))
+                        ]
+                        if len(holes) != 1:
+                            has_other_letter = True
+                            break
+                        hid = holes[0]
+                        h_area = int(hstats[hid, cv2.CC_STAT_AREA])
+                        h_cx = float(hcent[hid][0]) - 1.0
+                        h_cy = float(hcent[hid][1]) - 1.0
+                        if not (
+                            0.10 <= h_area / max(1, cw * ch) <= 0.58
+                            and 0.30 * cw <= h_cx <= 0.70 * cw
+                            and 0.28 * ch <= h_cy <= 0.72 * ch
+                        ):
+                            has_other_letter = True
+                            break
+                        top_ink = int(comp_mask[: ch // 2, :].sum())
+                        bot_ink = int(comp_mask[ch - ch // 2 :, :].sum())
+                        left_ink = int(comp_mask[:, : cw // 2].sum())
+                        right_ink = int(comp_mask[:, cw - cw // 2 :].sum())
+                        if not (
+                            0.70 <= top_ink / max(1, bot_ink) <= 1.42
+                            and 0.70 <= left_ink / max(1, right_ink) <= 1.42
+                        ):
+                            has_other_letter = True
+                            break
+                        letter_cands.append((gx0 + cx, row_y0 + cy, gx0 + cx + cw, row_y0 + cy + ch, area))
+                    if len(letter_cands) == 1 and not has_other_letter:
+                        ox0, oy0, ox1, oy1, _ = letter_cands[0]
+                        fixed.append(LyricToken("o", float(ox0), float(oy0), float(ox1), float(oy1)))
+            fixed.append(b)
+        out.append(fixed)
+    return out
+
+
 def _recover_printed_hyphens(
     lines: list[list[LyricToken]],
     bw: np.ndarray,
@@ -1140,6 +1244,7 @@ def extract_raster_lyric_lines(
             s.spacing,
             is_bottom_footnote_zone=is_bottom_zone,
         )
+        lines = _recover_isolated_o_tokens(lines, bw, s.spacing)
         lines = _recover_printed_hyphens(lines, bw, s.spacing)
         lines = _filter_chord_lines_near_next_staff(lines, s, next_s)
         if lines:

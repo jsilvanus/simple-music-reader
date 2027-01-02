@@ -33,7 +33,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -342,38 +341,12 @@ fun HomeScreen(
         item { Spacer(Modifier.height(16.dp)) }
     }
 
-    // Inline Rename Dialog
+    // Inline Rename Dialog (with one-tap clear button)
     renamingItem?.let { item ->
-        AlertDialog(
-            onDismissRequest = { renamingItem = null },
-            title = { Text("Rename Score") },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    label = { Text("Score title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val next = renameText.trim()
-                        if (next.isNotEmpty()) {
-                            onRenameRecent(item.id, next)
-                        }
-                        renamingItem = null
-                    },
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingItem = null }) {
-                    Text("Cancel")
-                }
-            },
+        RenameScoreDialog(
+            initialTitle = renameText,
+            onConfirm = { next -> onRenameRecent(item.id, next) },
+            onDismiss = { renamingItem = null },
         )
     }
 

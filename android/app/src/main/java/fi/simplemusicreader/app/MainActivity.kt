@@ -17,8 +17,10 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -67,9 +69,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +92,7 @@ import fi.simplemusicreader.app.ui.WebViewCommand
 import fi.simplemusicreader.app.ui.components.DiagnosticsSheet
 import fi.simplemusicreader.app.ui.components.FormatActionBar
 import fi.simplemusicreader.app.ui.components.HomeScreen
+import fi.simplemusicreader.app.ui.components.RenameScoreDialog
 import fi.simplemusicreader.app.ui.components.ScoreWebView
 import fi.simplemusicreader.app.ui.components.SourceImagePane
 import fi.simplemusicreader.app.ui.theme.SimurTheme
@@ -172,18 +177,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SimurAppScreen(
     viewModel: ScoreViewModel,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val darkTheme = isSystemInDarkTheme()
 
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showRenameActive by remember { mutableStateOf(false) }
     var pendingSaveFormat by remember { mutableStateOf<ExportFormat?>(null) }
 
     BackHandler(enabled = !uiState.showHome) {
@@ -394,7 +401,15 @@ fun SimurAppScreen(
                             }
                         },
                         title = {
-                            Column {
+                            Column(
+                                modifier = Modifier.combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showRenameActive = true
+                                    },
+                                ),
+                            ) {
                                 Text(
                                     text = "Simur",
                                     style = MaterialTheme.typography.titleMedium,
@@ -580,11 +595,24 @@ fun SimurAppScreen(
                 onWebDisposed = viewModel::onWebViewDisposed,
                 onNoteSelected = viewModel::onNoteSelectedFromWeb,
                 onApplyEdit = viewModel::applyEditFromWeb,
+                onRequestRename = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showRenameActive = true
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
             )
         }
+    }
+
+    if (showRenameActive) {
+        val currentTitle = uiState.score?.title ?: uiState.sourceTitle
+        RenameScoreDialog(
+            initialTitle = currentTitle,
+            onConfirm = viewModel::renameActiveScore,
+            onDismiss = { showRenameActive = false },
+        )
     }
 
     if (showDiagnostics) {
@@ -613,6 +641,7 @@ private fun SplitWorkspaceContent(
     onWebDisposed: () -> Unit,
     onNoteSelected: (String, String) -> Unit,
     onApplyEdit: (String) -> Unit,
+    onRequestRename: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var topFraction by remember { mutableFloatStateOf(0.30f) }
@@ -705,6 +734,7 @@ private fun SplitWorkspaceContent(
                 onDisposed = onWebDisposed,
                 onNoteSelected = onNoteSelected,
                 onApplyEdit = onApplyEdit,
+                onRequestRename = onRequestRename,
                 darkTheme = darkTheme,
                 modifier = Modifier
                     .fillMaxWidth()

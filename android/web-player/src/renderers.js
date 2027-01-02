@@ -95,8 +95,11 @@ export class VerovioRenderer {
       breaks: "auto",
       spacingStaff: 6,
       spacingSystem: 4,
-      spacingLinear: 0.22,
+      spacingLinear: 0.26,
+      lyricSize: 3.8,
+      lyricWordSpace: 2.8,
       lyricTopMinMargin: 1.5,
+      lyricNoStartHyphen: true,
       justifyVertically: false,
     });
 
@@ -256,9 +259,12 @@ export class ExsurgeRenderer {
   }
 
   _wireChantSvg(svg, score, { onTapNote, onHoldNote }) {
+    // Exsurge assigns 1-based SVG IDs (`note-${source.noteIndex + 1}`), while score.notes
+    // and voice0NoteIds are 0-based — add 1 so playback highlighting stays in exact sync.
     for (let i = 0; i < (score.notes?.length || 0); i++) {
       const evId = this.voice0NoteIds[i];
-      const node = svg.querySelector(`#note-${i}`);
+      const svgIdx = (score.notes[i]?.noteIndex ?? i) + 1;
+      const node = svg.querySelector(`#note-${svgIdx}`);
       if (node && evId) {
         node.setAttribute("data-event-id", evId);
       }

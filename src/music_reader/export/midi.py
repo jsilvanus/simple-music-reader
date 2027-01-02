@@ -13,7 +13,7 @@ from fractions import Fraction
 from typing import Any
 
 from ..chords import chord_midi_pitches, score_uses_finnish_h
-from ..ir import Event, Score, Voice
+from ..ir import Event, Measure, Score, Voice
 
 PPQN = 480  # ticks per quarter note
 
@@ -53,9 +53,58 @@ def _wrap_track(events: list[tuple[int, int, bytes]]) -> bytes:
     return b"MTrk" + struct.pack(">I", len(body)) + bytes(body)
 
 
-def _iter_voice_events_with_ids(voice: Voice, voice_idx: int) -> list[tuple[str, Event]]:
+def playback_measure_order(measures: Sequence[Measure], *, expand_repeats: bool = True) -> list[int]:
+    """Return the sequence of 0-based measure indices in playback order.
+
+    Handles ``repeat_start`` (``||:``), ``repeat_end`` (``:||``), and 1st/2nd endings
+    (``volta``) cleanly with an upper-bound step guard against malformed repeat signs.
+    """
+    n = len(measures)
+    if n == 0:
+        return []
+    if not expand_repeats:
+        return list(range(n))
+
+    order: list[int] = []
+    repeat_anchor = 0
+    repeated_ends: set[int] = set()
+    # Map repeat_end index -> pass count (0 = first pass, 1 = second pass)
+    active_pass = 0
+    i = 0
+    max_steps = n * 6 + 16
+    steps = 0
+
+    while 0 <= i < n and steps < max_steps:
+        steps += 1
+        m = measures[i]
+        if m.repeat_start:
+            repeat_anchor = i
+            active_pass = 0
+        # On the second pass through a repeated section, skip volta 1 endings
+        if active_pass >= 1 and m.volta == 1:
+            i += 1
+            continue
+        order.append(i)
+        if m.repeat_end and i not in repeated_ends:
+            repeated_ends.add(i)
+            active_pass = 1
+            i = repeat_anchor
+            continue
+        if m.volta is not None and m.volta >= 2:
+            active_pass = 0
+        i += 1
+    return order
+
+
+def _iter_voice_events_with_ids(
+    voice: Voice,
+    voice_idx: int,
+    *,
+    expand_repeats: bool = True,
+) -> list[tuple[str, Event]]:
     out: list[tuple[str, Event]] = []
-    for mi, measure in enumerate(voice.measures):
+    for mi in playback_measure_order(voice.measures, expand_repeats=expand_repeats):
+        measure = voice.measures[mi]
         for ei, ev in enumerate(measure.events):
             out.append((f"v{voice_idx}-m{mi}-e{ei}", ev))
     return out
@@ -66,6 +115,7 @@ def export_midi_timemap(
     *,
     tempo_bpm: float = 100.0,
     voices: Sequence[int] | None = None,
+    expand_repeats: bool = True,
 ) -> list[dict[str, Any]]:
     """Compute exact millisecond playback timestamps per deterministic note ID.
 
@@ -77,6 +127,8 @@ def export_midi_timemap(
         Quarter-note tempo in beats per minute (default ``100.0``).
     voices:
         Optional subset of 0-based voice indices to include (``None`` = all voices).
+    expand_repeats:
+        When True (default), honor ``repeat_start``/``repeat_end``/``volta`` signs.
     """
     if tempo_bpm <= 0:
         raise ValueError("tempo_bpm must be positive")
@@ -89,7 +141,7 @@ def export_midi_timemap(
             continue
         ch = _midi_channel_zero_based(vi)
         cur = Fraction(0)
-        for eid, ev in _iter_voice_events_with_ids(voice, vi):
+        for eid, ev in _iter_voice_events_with_ids(voice, vi, expand_repeats=expand_repeats):
             start_ms = float(cur) * ms_per_whole
             end_ms = float(cur + ev.duration) * ms_per_whole
             entries.append(
@@ -120,6 +172,7 @@ def export_midi_bytes(
     include_chords: bool = True,
     chord_program: int = 0,
     chord_velocity: int = 54,
+    expand_repeats: bool = True,
     title: str | None = None,
 ) -> bytes:
     """Export ``score`` to Standard MIDI File (Format 1) bytes with one channel per voice.
@@ -178,7 +231,7 @@ def export_midi_bytes(
         cur_whole = Fraction(0)
         # Hold open note across tie chains: (pitch_midi, start_tick)
         held_midi: int | None = None
-        for _eid, ev in _iter_voice_events_with_ids(voice, vi):
+        for _eid, ev in _iter_voice_events_with_ids(voice, vi, expand_repeats=expand_repeats):
             t0 = int(round(float(cur_whole * 4 * PPQN)))
             t1 = int(round(float((cur_whole + ev.duration) * 4 * PPQN)))
             cur_whole += ev.duration
@@ -221,7 +274,7 @@ def export_midi_bytes(
         total_dur = Fraction(0)
         v0 = score.voices[0]
         cur_w = Fraction(0)
-        for _eid, ev in _iter_voice_events_with_ids(v0, 0):
+        for _eid, ev in _iter_voice_events_with_ids(v0, 0, expand_repeats=expand_repeats):
             if ev.chord:
                 chord_events.append((cur_w, ev.chord))
             cur_w += ev.duration

@@ -226,3 +226,54 @@ def test_virsikirja_030_recognizes_all_four_slurs_and_slur_lyrics():
     assert m10_notes[1].slur_stop is True
     assert m10_notes[1].lyrics and m10_notes[1].lyrics[0] == "*"
 
+
+def test_isolated_o_recovery_when_ocr_drops_o_on_hymn_11():
+    import cv2
+    from music_reader.cv.lyrics_ocr import _recover_isolated_o_tokens, _recover_printed_hyphens
+    from music_reader.lyrics import LyricToken
+
+    sp = 11.0
+    bw = np.zeros((100, 320), dtype=np.uint8)
+    # Draw a crisp serif-like lowercase 'o' (centered symmetric oval with 1 interior hole)
+    # at x=120..131, y=44..56, plus a printed hyphen '-' at x=156..164, y=49..51
+    cv2.ellipse(bw, (126, 50), (5, 6), 0, 0, 360, 255, 2)
+    bw[49:51, 156:164] = 255
+
+    # Simulate OCR dropping both 'o' and '-' between "tus," and "dot-"
+    toks = [
+        LyricToken("tus,", 40.0, 38.0, 86.0, 58.0),
+        LyricToken("dot-", 190.0, 38.0, 232.0, 58.0),
+    ]
+    with_o = _recover_isolated_o_tokens([toks], bw, sp)
+    assert [t.text for t in with_o[0]] == ["tus,", "o", "dot-"]
+    with_h = _recover_printed_hyphens(with_o, bw, sp)
+    assert [t.text for t in with_h[0]] == ["tus,", "o-", "dot-"]
+
+
+def test_midi_repeat_expansion_and_toggle_payload():
+    from music_reader.export.midi import export_midi_timemap, playback_measure_order
+    from music_reader.mobile_bridge import MobileSession
+
+    m0 = Measure(0, clef="treble", events=[Event("note", F(1, 2), Pitch.parse("G4"))])
+    m1 = Measure(1, clef="treble", events=[Event("note", F(1, 2), Pitch.parse("A4"))], repeat_end=True)
+    m2 = Measure(2, clef="treble", events=[Event("note", F(1, 2), Pitch.parse("B4"))])
+    score = Score(meter=Meter(2, 4), key=KeySignature(0), voices=[Voice("1", "Melody", [m0, m1, m2])])
+
+    assert playback_measure_order(score.melody.measures, expand_repeats=True) == [0, 1, 0, 1, 2]
+    assert playback_measure_order(score.melody.measures, expand_repeats=False) == [0, 1, 2]
+
+    tm_rep = export_midi_timemap(score, tempo_bpm=120.0, expand_repeats=True)
+    tm_lin = export_midi_timemap(score, tempo_bpm=120.0, expand_repeats=False)
+    assert [r["id"] for r in tm_rep] == ["v0-m0-e0", "v0-m1-e0", "v0-m0-e0", "v0-m1-e0", "v0-m2-e0"]
+    assert [r["id"] for r in tm_lin] == ["v0-m0-e0", "v0-m1-e0", "v0-m2-e0"]
+
+    sess = MobileSession()
+    sess.score = score
+    sess.title = "RepeatTest"
+    payload = sess._build_sync_payload(score)
+    assert payload["has_repeats"] is True
+    assert len(payload["timemap"]) == 5
+    assert len(payload["timemap_no_repeats"]) == 3
+    assert payload["midi_b64"] != payload["midi_b64_no_repeats"]
+
+

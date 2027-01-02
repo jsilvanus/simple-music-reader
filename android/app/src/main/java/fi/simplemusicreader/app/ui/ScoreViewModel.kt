@@ -213,6 +213,12 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                     val parsed = withContext(Dispatchers.Default) {
                         ScorePayloadParser.parse(updatedPayload, previous = current.score)
                     }
+                    withContext(Dispatchers.IO) {
+                        val irJson = runCatching { omrBridge.exportIrJson() }.getOrDefault("")
+                        if (irJson.isNotBlank()) {
+                            recentStore.updateAfterEdit(id, parsed, irJson)
+                        }
+                    }
                     _uiState.update { it.copy(sourceTitle = trimmed, score = parsed) }
                     if (_uiState.value.webViewReady) {
                         _webCommands.tryEmit(WebViewCommand.UpdateScore(parsed.rawJson))
@@ -227,6 +233,46 @@ class ScoreViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             refreshRecents()
+        }
+    }
+
+    fun renameActiveScore(newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        val activeId = _uiState.value.activeRecentId
+        if (activeId != null) {
+            renameRecent(activeId, trimmed)
+            return
+        }
+        viewModelScope.launch {
+            val current = _uiState.value
+            if (current.score != null) {
+                val updatedPayload = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val op = JSONObject()
+                            .put("op", "set_title")
+                            .put("title", trimmed)
+                            .toString()
+                        omrBridge.applyEditJson(op)
+                    }.getOrNull()
+                }
+                if (updatedPayload != null) {
+                    val parsed = withContext(Dispatchers.Default) {
+                        ScorePayloadParser.parse(updatedPayload, previous = current.score)
+                    }
+                    _uiState.update { it.copy(sourceTitle = trimmed, score = parsed) }
+                    if (_uiState.value.webViewReady) {
+                        _webCommands.tryEmit(WebViewCommand.UpdateScore(parsed.rawJson))
+                    }
+                    return@launch
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    sourceTitle = trimmed,
+                    score = it.score?.copy(title = trimmed),
+                )
+            }
         }
     }
 

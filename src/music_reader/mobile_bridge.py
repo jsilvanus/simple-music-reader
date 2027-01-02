@@ -37,7 +37,12 @@ from .edit import (
     toggle_dot,
 )
 from .export import export
-from .export.midi import _midi_channel_zero_based, export_midi_bytes, export_midi_timemap
+from .export.midi import (
+    _midi_channel_zero_based,
+    export_midi_bytes,
+    export_midi_timemap,
+    playback_measure_order,
+)
 from .ir import (
     Diagnostic,
     Event,
@@ -474,39 +479,60 @@ class MobileSession:
             raise RuntimeError("no active score in session; call recognize_images() first")
         return self.score
 
-    def _build_sync_payload(self, score: Score) -> dict[str, Any]:
-        midi_bytes = export_midi_bytes(score, tempo_bpm=self.tempo_bpm, title=self.title)
-        chord_events = [
-            e.chord
-            for v in score.voices[:1]
-            for e in v.events()
-            if e.chord
-        ]
-        has_chords = bool(chord_events)
-        chord_channel = _midi_channel_zero_based(len(score.voices)) if has_chords else None
-        chord_timemap: list[dict[str, Any]] = []
-        if has_chords and score.voices:
-            ms_per_whole = (4.0 * 60_000.0) / float(self.tempo_bpm)
-            finnish_h = score_uses_finnish_h(chord_events)
-            timed_chords: list[tuple[float, str]] = []
-            cur_w = Fraction(0)
-            for ev in score.voices[0].events():
+    def _build_chord_timemap(
+        self,
+        score: Score,
+        chord_channel: int,
+        *,
+        expand_repeats: bool,
+    ) -> list[dict[str, Any]]:
+        if not score.voices:
+            return []
+        v0 = score.voices[0]
+        ms_per_whole = (4.0 * 60_000.0) / float(self.tempo_bpm)
+        cur_w = Fraction(0)
+        timed_chords: list[tuple[float, str]] = []
+        for mi in playback_measure_order(v0.measures, expand_repeats=expand_repeats):
+            for ev in v0.measures[mi].events:
                 if ev.chord:
                     timed_chords.append((float(cur_w) * ms_per_whole, ev.chord))
                 cur_w += ev.duration
-            total_ms = float(cur_w) * ms_per_whole
-            for idx_c, (start_ms, ch_str) in enumerate(timed_chords):
-                end_ms = timed_chords[idx_c + 1][0] if idx_c + 1 < len(timed_chords) else total_ms
-                if end_ms <= start_ms:
-                    continue
-                for pm in chord_midi_pitches(ch_str, finnish_h=finnish_h):
-                    chord_timemap.append({
-                        "channel": chord_channel,
-                        "midi": pm,
-                        "start_ms": round(start_ms, 2),
-                        "end_ms": round(max(start_ms + 10.0, end_ms - 10.0), 2),
-                    })
-        return _json_safe({
+        if not timed_chords:
+            return []
+        total_ms = float(cur_w) * ms_per_whole
+        finnish_h = score_uses_finnish_h([c for _, c in timed_chords])
+        out: list[dict[str, Any]] = []
+        for idx_c, (start_ms, ch_str) in enumerate(timed_chords):
+            end_ms = timed_chords[idx_c + 1][0] if idx_c + 1 < len(timed_chords) else total_ms
+            if end_ms <= start_ms:
+                continue
+            for pm in chord_midi_pitches(ch_str, finnish_h=finnish_h):
+                out.append({
+                    "channel": chord_channel,
+                    "midi": pm,
+                    "start_ms": round(start_ms, 2),
+                    "end_ms": round(max(start_ms + 10.0, end_ms - 10.0), 2),
+                })
+        return out
+
+    def _build_sync_payload(self, score: Score) -> dict[str, Any]:
+        has_repeats = any(
+            m.repeat_end or m.repeat_start or m.volta
+            for v in score.voices
+            for m in v.measures
+        )
+        midi_bytes = export_midi_bytes(
+            score,
+            tempo_bpm=self.tempo_bpm,
+            title=self.title,
+            expand_repeats=True,
+        )
+        chord_channel_idx = _midi_channel_zero_based(len(score.voices)) if score.voices else 1
+        chord_timemap = self._build_chord_timemap(score, chord_channel_idx, expand_repeats=True)
+        has_chords = bool(chord_timemap)
+        chord_channel = chord_channel_idx if has_chords else None
+
+        payload_dict: dict[str, Any] = {
             "notation": score.notation,
             "title": self.title,
             "tempo_bpm": self.tempo_bpm,
@@ -518,15 +544,33 @@ class MobileSession:
             ],
             "voices": _serialize_voices(score),
             "has_chords": has_chords,
+            "has_repeats": has_repeats,
             "chord_channel": chord_channel,
             "chord_timemap": chord_timemap,
             "musicxml": export(score, "musicxml", title=self.title),
             "abc": export(score, "abc", title=self.title),
             "gabc": export(score, "gabc", title=self.title),
             "midi_b64": base64.b64encode(midi_bytes).decode("ascii"),
-            "timemap": export_midi_timemap(score, tempo_bpm=self.tempo_bpm),
+            "timemap": export_midi_timemap(score, tempo_bpm=self.tempo_bpm, expand_repeats=True),
             "events": event_map(score),
-        })
+        }
+        if has_repeats:
+            midi_linear = export_midi_bytes(
+                score,
+                tempo_bpm=self.tempo_bpm,
+                title=self.title,
+                expand_repeats=False,
+            )
+            payload_dict["midi_b64_no_repeats"] = base64.b64encode(midi_linear).decode("ascii")
+            payload_dict["timemap_no_repeats"] = export_midi_timemap(
+                score, tempo_bpm=self.tempo_bpm, expand_repeats=False
+            )
+            payload_dict["chord_timemap_no_repeats"] = (
+                self._build_chord_timemap(score, chord_channel_idx, expand_repeats=False)
+                if has_chords
+                else []
+            )
+        return _json_safe(payload_dict)
 
     def recognize_images(
         self,

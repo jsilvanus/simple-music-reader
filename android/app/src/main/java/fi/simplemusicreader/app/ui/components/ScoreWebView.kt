@@ -45,6 +45,7 @@ class AndroidBridge(
     private val onReadyCallback: () -> Unit,
     private val onNoteSelectedCallback: (eventId: String, bboxJson: String) -> Unit,
     private val onApplyEditCallback: (opJson: String) -> Unit,
+    private val onRequestRenameCallback: () -> Unit,
 ) {
     @Keep
     @JavascriptInterface
@@ -63,6 +64,12 @@ class AndroidBridge(
     fun applyEdit(opJson: String) {
         mainHandler.post { onApplyEditCallback(opJson) }
     }
+
+    @Keep
+    @JavascriptInterface
+    fun onRequestRename() {
+        mainHandler.post { onRequestRenameCallback() }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -75,6 +82,7 @@ fun ScoreWebView(
     onDisposed: () -> Unit,
     onNoteSelected: (eventId: String, bboxJson: String) -> Unit,
     onApplyEdit: (opJson: String) -> Unit,
+    onRequestRename: () -> Unit = {},
     modifier: Modifier = Modifier,
     darkTheme: Boolean = isSystemInDarkTheme(),
 ) {
@@ -188,6 +196,7 @@ fun ScoreWebView(
                                 },
                                 onNoteSelectedCallback = onNoteSelected,
                                 onApplyEditCallback = onApplyEdit,
+                                onRequestRenameCallback = onRequestRename,
                             ),
                             "AndroidBridge",
                         )
