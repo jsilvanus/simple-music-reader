@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <link rel="icon" href="data:,">
   <title>Simur</title>
-  <script type="module" crossorigin src="./assets/index-BbDLd6Ey.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-D6nubu9f.css">
+  <script type="module" crossorigin src="./assets/index-CKz7KmAQ.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-3wCo-o5u.css">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -18,9 +18,22 @@
       </div>
 
       <div class="top-actions" role="toolbar" aria-label="Score view controls">
-        <div class="segmented" role="group" aria-label="Notation view">
-          <button id="btn-view-modern" type="button" class="seg-btn" aria-pressed="true">5-line</button>
-          <button id="btn-view-chant" type="button" class="seg-btn" aria-pressed="false">4-line</button>
+        <div id="tracks-wrap" class="tracks-wrap" hidden>
+          <button id="btn-tracks" type="button" class="pill-btn tracks-trigger" popovertarget="tracks-panel" aria-expanded="false" aria-controls="tracks-panel">
+            <span id="tracks-label">Tracks</span>
+            <span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="tracks-panel" popover="auto" class="tracks-panel" aria-label="Voices and chords">
+            <div id="tracks-list" class="tracks-list" role="group" aria-label="Audio tracks"></div>
+            <div id="tracks-footer" class="tracks-footer" hidden>
+              <button id="btn-unmute-all" type="button" class="tracks-reset-btn">Unmute all</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="notation-switch" class="segmented" role="group" aria-label="Notation view">
+          <button id="btn-view-modern" type="button" class="seg-btn" aria-pressed="true">5L</button>
+          <button id="btn-view-chant" type="button" class="seg-btn" aria-pressed="false">4L</button>
         </div>
 
         <button id="btn-edit-toggle" type="button" class="pill-btn" aria-pressed="false" aria-controls="edit-panel">
@@ -37,11 +50,6 @@
         </div>
       </div>
     </header>
-
-    <section id="voice-bar" class="voice-bar" aria-label="Voice mute and solo" hidden>
-      <div id="voice-chips" class="voice-chips" role="group" aria-label="Voices"></div>
-      <span class="voice-hint" aria-hidden="true">Tap: mute · Hold: solo</span>
-    </section>
 
     <main id="score-viewport" class="score-viewport" tabindex="0" role="region" aria-label="Musical score">
       <div id="score-stage" class="score-stage">

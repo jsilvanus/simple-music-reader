@@ -1,6 +1,7 @@
 package fi.simplemusicreader.app.ui.components
 
 import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -87,6 +88,7 @@ fun ScoreWebView(
 
     LaunchedEffect(darkTheme) {
         val wv = webViewHolder.webView ?: return@LaunchedEffect
+        wv.setBackgroundColor(if (darkTheme) AndroidColor.parseColor("#0B1510") else AndroidColor.parseColor("#F5FAF7"))
         wv.evaluateJavascript(
             "window.MusicApp && window.MusicApp.setTheme && window.MusicApp.setTheme($darkTheme);",
             null,
@@ -153,6 +155,9 @@ fun ScoreWebView(
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
+                        setBackgroundColor(
+                            if (darkTheme) AndroidColor.parseColor("#0B1510") else AndroidColor.parseColor("#F5FAF7"),
+                        )
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(
@@ -160,6 +165,14 @@ fun ScoreWebView(
                                 request: WebResourceRequest,
                             ): WebResourceResponse? {
                                 return assetLoader.shouldInterceptRequest(request.url)
+                            }
+
+                            override fun onPageFinished(view: WebView, url: String?) {
+                                super.onPageFinished(view, url)
+                                view.evaluateJavascript(
+                                    "window.MusicApp && window.MusicApp.setTheme && window.MusicApp.setTheme($darkTheme);",
+                                    null,
+                                )
                             }
                         }
 

@@ -440,16 +440,40 @@ def remove_ledger_lines(res: np.ndarray, staves: list[Staff]) -> tuple[np.ndarra
                         sub_lab = orig_lab[ya + y : ya + y + h, xa + x : xa + x + w]
                         nz_labs = sub_lab[sub_lab > 0]
                         orig_cw = 0
+                        orig_ch = 0
                         if len(nz_labs):
                             cid = int(np.bincount(nz_labs).argmax())
-                            _cx, _cy, orig_cw, ch, carea = (int(v) for v in orig_stats[cid])
-                            if orig_cw >= 2.2 * sp and ch <= 1.55 * sp and orig_cw >= 2.0 * max(1, ch) and carea / max(1, orig_cw * ch) <= 0.45:
+                            _cx, _cy, orig_cw, orig_ch, carea = (int(v) for v in orig_stats[cid])
+                            # A real isolated ledger line is flat (ch <= 0.35*sp, fill >= 0.65),
+                            # and a hollow whole note on a ledger line has aspect ratio < 2.0;
+                            # a curved slur/tie bows vertically (ch >= 0.42*sp) with wide aspect (>= 2.0)
+                            # and low bounding-box fill (<= 0.46) near the +/-1*sp ledger grid.
+                            if (
+                                abs(int(round(pos))) <= 2
+                                and orig_cw >= 1.7 * sp
+                                and 0.42 * sp <= orig_ch <= 1.55 * sp
+                                and orig_cw >= 2.0 * max(1, orig_ch)
+                                and carea / max(1, orig_cw * orig_ch) <= 0.46
+                            ):
                                 continue
-                        # Even if a slur touches a notehead, its parent component is wide (>=2.2*sp)
-                        # and its flat apex sits in an empty gap with no notehead vertically inside
-                        # the middle 60% of the candidate span (unlike a real ledger line, which is
-                        # either a short isolated bar <=2.0*sp or has a notehead right on it).
-                        if s.n_lines == 5 and abs(int(round(pos))) <= 2 and orig_cw >= 2.2 * sp and w >= 1.0 * sp:
+                            if (
+                                orig_cw >= 2.2 * sp
+                                and orig_ch <= 1.55 * sp
+                                and orig_cw >= 2.0 * max(1, orig_ch)
+                                and carea / max(1, orig_cw * orig_ch) <= 0.45
+                            ):
+                                continue
+                        # Even if a slur touches a notehead, its parent component is wide (>=1.9*sp)
+                        # and tall (ch >= 0.42*sp), and its flat apex sits in an empty gap with no
+                        # notehead vertically inside the middle 60% of the candidate span (unlike a
+                        # real isolated ledger line, which is flat ch <= 0.35*sp).
+                        if (
+                            s.n_lines == 5
+                            and abs(int(round(pos))) <= 2
+                            and orig_cw >= 1.9 * sp
+                            and orig_ch >= 0.42 * sp
+                            and w >= 1.0 * sp
+                        ):
                             my0 = max(0, int(round(yc - 1.25 * sp)))
                             my1 = min(orig.shape[0], int(round(yc + 1.25 * sp)))
                             mx0 = max(0, int(round(xa + x + 0.2 * w)))

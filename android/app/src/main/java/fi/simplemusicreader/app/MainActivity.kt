@@ -446,23 +446,29 @@ fun SimurAppScreen(
                         },
                     )
 
-                    // Compact Mode Selector bar (Auto / SATB / Chant)
+                    // Compact single-row bar: [ Auto | SATB | Chant ] + [ Original | OMR ]
                     Surface(
                         tonalElevation = 1.dp,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        val hasOverlay = uiState.overlayBitmaps.getOrNull(uiState.currentPageIndex) != null
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            SingleChoiceSegmentedButtonRow {
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier
+                                    .weight(1.45f)
+                                    .height(34.dp),
+                            ) {
                                 RecognitionPreset.entries.forEachIndexed { idx, preset ->
                                     SegmentedButton(
                                         selected = uiState.preset == preset,
                                         onClick = { viewModel.setPreset(preset) },
+                                        icon = {},
                                         shape = SegmentedButtonDefaults.itemShape(
                                             index = idx,
                                             count = RecognitionPreset.entries.size,
@@ -470,23 +476,47 @@ fun SimurAppScreen(
                                     ) {
                                         Text(
                                             text = preset.label,
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
                             }
 
-                            if (uiState.selectedEventId != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                            if (uiState.sourceBitmaps.isNotEmpty()) {
+                                SingleChoiceSegmentedButtonRow(
+                                    modifier = Modifier
+                                        .weight(1.0f)
+                                        .height(34.dp),
                                 ) {
-                                    Text(
-                                        text = uiState.selectedEventId.orEmpty(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
+                                    SegmentedButton(
+                                        selected = !uiState.showOverlay,
+                                        onClick = { viewModel.setShowOverlay(false) },
+                                        icon = {},
+                                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                    ) {
+                                        Text(
+                                            text = "Original",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    SegmentedButton(
+                                        selected = uiState.showOverlay,
+                                        onClick = { viewModel.setShowOverlay(true) },
+                                        enabled = hasOverlay,
+                                        icon = {},
+                                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                    ) {
+                                        Text(
+                                            text = "OMR",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -585,13 +615,13 @@ private fun SplitWorkspaceContent(
     onApplyEdit: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var topFraction by remember { mutableFloatStateOf(0.42f) }
+    var topFraction by remember { mutableFloatStateOf(0.30f) }
     var isTopCollapsed by remember { mutableStateOf(false) }
     val density = LocalDensity.current
 
     BoxWithConstraints(modifier = modifier) {
         val totalHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-        val dividerHeight = 28.dp
+        val dividerHeight = 24.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isTopCollapsed && uiState.sourceBitmaps.isNotEmpty()) {

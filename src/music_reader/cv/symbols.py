@@ -2880,12 +2880,24 @@ def _apply_tie(res: StaffResult, notes: list[Item], c: Comp, sp: float, diag, st
     if staff is not None and not (staff.top - 2.3 * sp <= c.cy <= staff.bottom + 2.3 * sp):
         return False
 
-    def near(x):
-        cand = [n for n in notes if abs(n.x - x) <= 1.0 * sp]
+    def near(x, tol=1.0 * sp):
+        cand = [n for n in notes if abs(n.x - x) <= tol]
         return min(cand, key=lambda n: abs(n.x - x)) if cand else None
 
     a, b = near(c.x0 + 0.2 * sp), near(c.x1 - 0.2 * sp)
+    # When a slur crosses a staff line near its higher endpoint (e.g. G4->E4 crossing line 1),
+    # staff-line removal trims that end inward by up to ~0.4*sp; look slightly outward for the note.
+    if a is None:
+        left_cands = [n for n in notes if c.x0 - 1.45 * sp <= n.x <= c.x0 + 0.4 * sp]
+        if left_cands:
+            a = min(left_cands, key=lambda n: abs(c.x0 - n.x))
+    if b is None:
+        right_cands = [n for n in notes if c.x1 - 0.4 * sp <= n.x <= c.x1 + 1.45 * sp]
+        if right_cands:
+            b = min(right_cands, key=lambda n: abs(n.x - c.x1))
     if a is None or b is None or a is b:
+        return False
+    if a.pos != b.pos and abs(b.x - a.x) > 7.5 * sp:
         return False
     ny_a = 0.5 * (a.bbox[1] + a.bbox[3])
     ny_b = 0.5 * (b.bbox[1] + b.bbox[3])
@@ -3014,10 +3026,15 @@ def _detect_touching_arcs(
                 ys_hit.append(0.5 * (ra + rb))
                 ths_hit.append(rb - ra + 1)
 
-            if len(xs_hit) < max(4, int(0.58 * W)):
+            sloped = abs(a.pos - b.pos) >= 2
+            min_cov = 0.48 if sloped else 0.58
+            if len(xs_hit) < max(4, int(min_cov * W)):
                 continue
-            # Must span across the middle from the left ~36% into the right ~64% of the gap
-            if xs_hit[0] > 0.36 * W or xs_hit[-1] < 0.64 * W:
+            # Must span across the middle of the gap (sloped slurs crossing a staff line can lose
+            # a short segment at the crossing, so allow slightly wider start/end margin on them).
+            max_start = 0.44 if sloped else 0.36
+            min_end = 0.56 if sloped else 0.64
+            if xs_hit[0] > max_start * W or xs_hit[-1] < min_end * W:
                 continue
             # Reject thick beams (beams are thicker and straight; slurs/ties are thin and bowed)
             if float(np.median(ths_hit)) > max(2.4, 0.38 * sp):

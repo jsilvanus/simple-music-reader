@@ -12,8 +12,13 @@ const el = {
   standaloneControls: document.getElementById("standalone-controls"),
   btnDemoSwitch: document.getElementById("btn-demo-switch"),
   btnThemeToggle: document.getElementById("btn-theme-toggle"),
-  voiceBar: document.getElementById("voice-bar"),
-  voiceChips: document.getElementById("voice-chips"),
+  tracksWrap: document.getElementById("tracks-wrap"),
+  btnTracks: document.getElementById("btn-tracks"),
+  tracksLabel: document.getElementById("tracks-label"),
+  tracksPanel: document.getElementById("tracks-panel"),
+  tracksList: document.getElementById("tracks-list"),
+  tracksFooter: document.getElementById("tracks-footer"),
+  btnUnmuteAll: document.getElementById("btn-unmute-all"),
   viewport: document.getElementById("score-viewport"),
   verovioContainer: document.getElementById("verovio-container"),
   exsurgeContainer: document.getElementById("exsurge-container"),
@@ -95,77 +100,92 @@ function getVoice0NoteIds(payload) {
     .map((ev) => ev.id);
 }
 
-function shortVoiceChipLabel(voice, totalVoices) {
-  const lbl = (voice.label || "").trim();
-  if (/^(Soprano|Alto|Tenor|Bass)$/i.test(lbl)) return lbl[0].toUpperCase();
-  if (totalVoices === 1) return lbl || "Melody";
-  if (lbl.length <= 3) return lbl;
-  return `V${voice.index + 1}`;
-}
-
 function renderVoiceChips() {
   const voices = state.payload?.voices || [];
   const hasChords = Boolean(state.payload?.has_chords && state.payload?.chord_channel != null);
   if (voices.length <= 1 && !hasChords) {
-    el.voiceBar.hidden = true;
-    el.voiceChips.replaceChildren();
+    el.tracksWrap.hidden = true;
+    el.tracksList.replaceChildren();
+    el.tracksFooter.hidden = true;
     return;
   }
-  el.voiceBar.hidden = false;
+  el.tracksWrap.hidden = false;
+
+  const totalTracks = voices.length + (hasChords ? 1 : 0);
+  const mutedCount = state.mutedVoices.size + (hasChords && state.chordsMuted ? 1 : 0);
+  const activeCount = totalTracks - mutedCount;
+  const baseLabel = voices.length > 1 ? "Voices" : "Tracks";
+  el.tracksLabel.textContent = mutedCount > 0 ? `${baseLabel} ${activeCount}/${totalTracks}` : baseLabel;
+  el.btnTracks.classList.toggle("has-muted", mutedCount > 0);
+  el.tracksFooter.hidden = mutedCount === 0;
+
   const frag = document.createDocumentFragment();
   for (const v of voices) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "voice-chip";
+    const row = document.createElement("div");
+    row.className = "track-row";
+
     const isMuted = state.mutedVoices.has(v.index);
     const isSolo = state.soloVoice === v.index;
+    const labelText = (v.label || "").trim() || (voices.length === 1 ? "Melody" : `Voice ${v.index + 1}`);
+    const displayLabel = labelText.charAt(0).toUpperCase() + labelText.slice(1);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "track-toggle";
     btn.classList.toggle("is-muted", isMuted);
     btn.classList.toggle("is-solo", isSolo);
-    btn.textContent = shortVoiceChipLabel(v, voices.length);
+    btn.textContent = displayLabel;
     btn.setAttribute("aria-pressed", String(!isMuted));
-    btn.setAttribute("aria-label", `${v.label}${isMuted ? " (muted)" : ""}${isSolo ? " (solo)" : ""}`);
-    btn.title = `${v.label}: tap to mute, hold to solo`;
+    btn.addEventListener("click", () => toggleMuteVoice(v.index));
+    row.appendChild(btn);
 
-    let timer = null;
-    let held = false;
-    btn.addEventListener("pointerdown", () => {
-      held = false;
-      timer = window.setTimeout(() => {
-        held = true;
-        toggleSoloVoice(v.index);
-      }, 420);
-    });
-    const clear = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-    btn.addEventListener("pointercancel", clear);
-    btn.addEventListener("pointerup", () => {
-      const wasHeld = held;
-      clear();
-      if (!wasHeld) toggleMuteVoice(v.index);
-    });
-    frag.appendChild(btn);
+    if (voices.length > 1) {
+      const soloBtn = document.createElement("button");
+      soloBtn.type = "button";
+      soloBtn.className = "track-solo-btn";
+      soloBtn.textContent = "Solo";
+      soloBtn.setAttribute("aria-pressed", String(isSolo));
+      soloBtn.setAttribute("aria-label", `Solo ${displayLabel}`);
+      soloBtn.addEventListener("click", () => toggleSoloVoice(v.index));
+      row.appendChild(soloBtn);
+    }
+
+    frag.appendChild(row);
   }
+
   if (hasChords) {
+    const hr = document.createElement("hr");
+    hr.className = "tracks-divider";
+    hr.setAttribute("aria-hidden", "true");
+    frag.appendChild(hr);
+
+    const row = document.createElement("div");
+    row.className = "track-row";
     const cbtn = document.createElement("button");
     cbtn.type = "button";
-    cbtn.className = "voice-chip voice-chip--chords";
+    cbtn.className = "track-toggle";
     cbtn.classList.toggle("is-muted", state.chordsMuted);
     cbtn.textContent = "Chords";
     cbtn.setAttribute("aria-pressed", String(!state.chordsMuted));
-    cbtn.setAttribute("aria-label", `Chords${state.chordsMuted ? " (muted)" : " (on)"}`);
-    cbtn.title = "Toggle chord accompaniment playback";
     cbtn.addEventListener("click", () => {
       state.chordsMuted = !state.chordsMuted;
       renderVoiceChips();
       syncAudioVoiceMutes();
     });
-    frag.appendChild(cbtn);
+    row.appendChild(cbtn);
+    frag.appendChild(row);
   }
-  el.voiceChips.replaceChildren(frag);
+
+  el.tracksList.replaceChildren(frag);
+}
+
+function positionTracksPanelFallback() {
+  if (CSS.supports("position-area", "block-end")) return;
+  const r = el.btnTracks.getBoundingClientRect();
+  const panelW = Math.min(240, window.innerWidth - 16);
+  const left = Math.max(8, Math.min(r.right - panelW, window.innerWidth - panelW - 8));
+  el.tracksPanel.style.left = `${Math.round(left)}px`;
+  el.tracksPanel.style.top = `${Math.round(r.bottom + 4)}px`;
 }
 
 function syncAudioVoiceMutes() {
@@ -216,10 +236,11 @@ function updateHeaderMeta() {
     return;
   }
   el.title.textContent = p.title || "Untitled";
+  el.title.title = p.title || "Untitled";
   const parts = [];
-  if (p.key) parts.push(`Key: ${p.key}`);
-  if (p.meter) parts.push(`Meter: ${p.meter}`);
-  parts.push(p.notation === "chant" ? "Gregorian Chant" : `${p.voices?.length || 1} voice(s)`);
+  if (p.key) parts.push(p.key);
+  if (p.meter) parts.push(p.meter);
+  parts.push(p.notation === "chant" ? "Chant" : `${p.voices?.length || 1}v`);
   el.meta.textContent = parts.join(" · ");
 }
 
@@ -470,6 +491,46 @@ function wireUiEvents() {
 
   el.btnEditToggle.addEventListener("click", () => setEditOpen(!state.editOpen));
   el.btnEditClose.addEventListener("click", () => setEditOpen(false));
+
+  // Voices & Chords popover dropdown (native Popover API + fallback for older WebViews)
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");
+  if (supportsPopover) {
+    el.tracksPanel.addEventListener("toggle", (e) => {
+      const open = e.newState === "open";
+      el.btnTracks.setAttribute("aria-expanded", String(open));
+      if (open) positionTracksPanelFallback();
+    });
+  } else {
+    el.btnTracks.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const next = !el.tracksPanel.classList.contains("is-open");
+      el.tracksPanel.classList.toggle("is-open", next);
+      el.btnTracks.setAttribute("aria-expanded", String(next));
+      if (next) positionTracksPanelFallback();
+    });
+    document.addEventListener("click", (e) => {
+      if (!el.tracksWrap.contains(e.target)) {
+        el.tracksPanel.classList.remove("is-open");
+        el.btnTracks.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  el.btnUnmuteAll.addEventListener("click", () => {
+    state.mutedVoices.clear();
+    state.soloVoice = null;
+    state.chordsMuted = false;
+    renderVoiceChips();
+    syncAudioVoiceMutes();
+  });
+
+  // Follow system color-scheme changes automatically when no explicit override was set
+  const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
+  darkMql?.addEventListener?.("change", (ev) => {
+    if (state.isDark === null) {
+      document.documentElement.dataset.theme = ev.matches ? "dark" : "light";
+    }
+  });
 
   el.btnPlay.addEventListener("click", async () => {
     if (audio.isPlaying) {

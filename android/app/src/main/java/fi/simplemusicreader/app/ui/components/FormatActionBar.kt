@@ -45,12 +45,12 @@ fun FormatActionBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 ExportFormat.entries.forEach { format ->
                     val containerColor = if (enabled) {
@@ -65,7 +65,7 @@ fun FormatActionBar(
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = containerColor,
                         border = BorderStroke(
                             width = 1.dp,
@@ -77,8 +77,8 @@ fun FormatActionBar(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .combinedClickable(
                                 enabled = enabled,
                                 onClick = { onTapFormat(format) },

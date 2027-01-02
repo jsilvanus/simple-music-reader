@@ -6,9 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,9 +25,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,98 +77,11 @@ fun SourceImagePane(
         offset = Offset.Zero
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
     ) {
-        // Controls strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            SingleChoiceSegmentedButtonRow {
-                SegmentedButton(
-                    selected = !showOverlay,
-                    onClick = { onToggleOverlay(false) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                ) {
-                    Text("Original", style = MaterialTheme.typography.labelMedium)
-                }
-                SegmentedButton(
-                    selected = showOverlay,
-                    onClick = { onToggleOverlay(true) },
-                    enabled = overlayBitmap != null,
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                ) {
-                    Text("OMR Overlay", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (scale > 1.05f) {
-                    FilledTonalButton(
-                        onClick = {
-                            scale = 1f
-                            offset = Offset.Zero
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ZoomOutMap,
-                            contentDescription = "Reset zoom",
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("1x", style = MaterialTheme.typography.labelSmall)
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
-
-                if (pageCount > 1) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 2.dp),
-                        ) {
-                            IconButton(
-                                onClick = { onSelectPage(safeIndex - 1) },
-                                enabled = safeIndex > 0,
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronLeft,
-                                    contentDescription = "Previous page",
-                                )
-                            }
-                            Text(
-                                text = "${safeIndex + 1} / $pageCount",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            IconButton(
-                                onClick = { onSelectPage(safeIndex + 1) },
-                                enabled = safeIndex < pageCount - 1,
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "Next page",
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         // Zoomable / pannable page + bbox highlight overlay
         Box(
             modifier = Modifier
@@ -279,6 +187,74 @@ fun SourceImagePane(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        // Compact floating zoom-reset & page-switcher controls (only when needed)
+        if (scale > 1.05f || pageCount > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (scale > 1.05f) {
+                    FilledTonalButton(
+                        onClick = {
+                            scale = 1f
+                            offset = Offset.Zero
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ZoomOutMap,
+                            contentDescription = "Reset zoom",
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text("1x", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+
+                if (pageCount > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        tonalElevation = 2.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        ) {
+                            IconButton(
+                                onClick = { onSelectPage(safeIndex - 1) },
+                                enabled = safeIndex > 0,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronLeft,
+                                    contentDescription = "Previous page",
+                                )
+                            }
+                            Text(
+                                text = "${safeIndex + 1}/$pageCount",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            IconButton(
+                                onClick = { onSelectPage(safeIndex + 1) },
+                                enabled = safeIndex < pageCount - 1,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Next page",
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
