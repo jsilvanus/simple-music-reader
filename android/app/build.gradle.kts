@@ -43,8 +43,8 @@ android {
         applicationId = "fi.simplemusicreader.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.1.5-alpha"
+        versionCode = 7
+        versionName = "0.1.6-alpha"
 
         ndk {
             abiFilters += configuredAbis
@@ -68,6 +68,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import fi.simplemusicreader.app.BuildConfig
 import fi.simplemusicreader.app.model.LyricsMode
 import fi.simplemusicreader.app.model.ScorePayload
 
@@ -71,16 +72,16 @@ fun DiagnosticsSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Diagnostics & Options",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Simur 0.1.3-alpha \u2022 Offline OMR",
+                        text = "Simur ${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -95,7 +96,11 @@ fun DiagnosticsSheet(
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Re-run OMR")
+                        Text(
+                            text = "Rescan",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }

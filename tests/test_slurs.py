@@ -211,6 +211,14 @@ def test_virsikirja_030_recognizes_all_four_slurs_and_slur_lyrics():
     assert "(A F)" in abc
     assert "(G E)" in abc
     assert mxml.count("<slur ") == 8  # 4 start + 4 stop
+    assert mxml.count("<tied ") == 0  # dashed optional ties must not emit solid ties
+    # Virsi 30 has no 8th notes (chord symbols like "Em" above A4 must never trigger flags)
+    assert all(
+        e.duration >= F(1, 4)
+        for m in res.score.melody.measures
+        for e in m.events
+        if e.kind == "note"
+    )
     # "kaut-" must align to A4 (slur_start) of measure 10, not F#4 (slur_stop)
     m10_notes = [e for e in res.score.melody.measures[9].events if e.kind == "note"]
     assert m10_notes[0].slur_start is True

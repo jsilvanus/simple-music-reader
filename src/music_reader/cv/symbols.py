@@ -1188,10 +1188,19 @@ def analyze_staff(staff: Staff, comps: list[Comp], ledgers: list[Ledger], page: 
                 tx, ty = note_tips[id(n)]
                 if not (tx - 0.2 * sp <= c.x0 <= tx + 1.0 * sp):
                     continue
-                if n.stem == "up" and ty - 0.5 * sp <= c.y0 <= ty + 1.5 * sp and c.y1 <= n.bbox[3]:
+                if n.stem == "up" and (
+                    ty - 0.35 * sp <= c.y0 <= ty + 1.5 * sp
+                    and c.y1 >= ty + 0.75 * sp
+                    and c.y1 <= n.bbox[3]
+                    and not (c.y1 <= staff.top - 0.35 * sp and (n.pos is not None and n.pos <= 6))
+                ):
                     flag_owner = n
                     break
-                if n.stem == "down" and ty - 1.5 * sp <= c.y1 <= ty + 0.5 * sp and c.y0 >= n.bbox[1]:
+                if n.stem == "down" and (
+                    ty - 1.5 * sp <= c.y1 <= ty + 0.35 * sp
+                    and c.y0 <= ty - 0.75 * sp
+                    and c.y0 >= n.bbox[1]
+                ):
                     flag_owner = n
                     break
             if flag_owner is not None:
@@ -2593,8 +2602,8 @@ def _make_note(staff: Staff, c: Optional[Comp], h: Head, base: int, ledgers, res
         and not both_stems
         and not has_vertical_peer
         and c.w <= 3.2 * sp
-        and (h.cy - tip_pt[1]) >= 4.0 * sp
-        and tip_pt[1] <= staff.top - 1.4 * sp
+        and (h.cy - tip_pt[1]) >= 3.6 * sp
+        and tip_pt[1] <= staff.top - 1.0 * sp
     ):
         sx = tip_pt[0]
         y_norm_tip = max(float(c.y0), h.cy - 3.0 * sp)
@@ -3035,6 +3044,12 @@ def _detect_touching_arcs(
             max_start = 0.44 if sloped else 0.36
             min_end = 0.56 if sloped else 0.64
             if xs_hit[0] > max_start * W or xs_hit[-1] < min_end * W:
+                continue
+            # Reject dashed optional ties (3+ separated horizontal dash segments across the gap,
+            # e.g. hymnal multi-stanza optional ties under "i-ha-na" / "toi-vi-o-"); a solid slur
+            # or tie has 1 run (or at most 2 if cut once by a staff line).
+            n_runs = 1 + sum(1 for k in range(1, len(xs_hit)) if xs_hit[k] - xs_hit[k - 1] >= 2)
+            if n_runs >= 3:
                 continue
             # Reject thick beams (beams are thicker and straight; slurs/ties are thin and bowed)
             if float(np.median(ths_hit)) > max(2.4, 0.38 * sp):

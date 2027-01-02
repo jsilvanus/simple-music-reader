@@ -497,7 +497,7 @@ fun SimurAppScreen(
                                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                                     ) {
                                         Text(
-                                            text = "Original",
+                                            text = "Orig",
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
