@@ -402,6 +402,9 @@ def remove_ledger_lines(res: np.ndarray, staves: list[Staff]) -> tuple[np.ndarra
     """Detect short thin horizontal strokes above/below each staff (ledger lines) and erase them."""
     ledgers: list[Ledger] = []
     orig = res.copy()
+    # Precompute connected components on `orig` so we never mistake the flat apex of a
+    # wide thin slur/tie arc below/above the staff for a ledger line.
+    _n_oc, orig_lab, orig_stats, _ = cv2.connectedComponentsWithStats((orig > 0).astype(np.uint8), connectivity=8)
     for idx_s, s in enumerate(staves):
         sp = s.spacing
         ya, yb = int(max(0, s.top - 5 * sp)), int(min(res.shape[0] - 1, s.bottom + 5 * sp))
@@ -432,6 +435,29 @@ def remove_ledger_lines(res: np.ndarray, staves: list[Staff]) -> tuple[np.ndarra
                     if abs(pos - round(pos)) <= 0.45 and int(round(pos)) % 2 == 0:
                         if any(l.staff == s.uid and abs(l.y - yc) <= 0.35 * sp and min(l.x1, xa + x + w) >= max(l.x0, xa + x) for l in ledgers):
                             continue
+                        # Guard against erasing the flat apex of a detached or touching slur/tie arc
+                        # that happens to graze the +/-1*sp ledger grid in the empty gap between notes.
+                        sub_lab = orig_lab[ya + y : ya + y + h, xa + x : xa + x + w]
+                        nz_labs = sub_lab[sub_lab > 0]
+                        orig_cw = 0
+                        if len(nz_labs):
+                            cid = int(np.bincount(nz_labs).argmax())
+                            _cx, _cy, orig_cw, ch, carea = (int(v) for v in orig_stats[cid])
+                            if orig_cw >= 2.2 * sp and ch <= 1.55 * sp and orig_cw >= 2.0 * max(1, ch) and carea / max(1, orig_cw * ch) <= 0.45:
+                                continue
+                        # Even if a slur touches a notehead, its parent component is wide (>=2.2*sp)
+                        # and its flat apex sits in an empty gap with no notehead vertically inside
+                        # the middle 60% of the candidate span (unlike a real ledger line, which is
+                        # either a short isolated bar <=2.0*sp or has a notehead right on it).
+                        if s.n_lines == 5 and abs(int(round(pos))) <= 2 and orig_cw >= 2.2 * sp and w >= 1.0 * sp:
+                            my0 = max(0, int(round(yc - 1.25 * sp)))
+                            my1 = min(orig.shape[0], int(round(yc + 1.25 * sp)))
+                            mx0 = max(0, int(round(xa + x + 0.2 * w)))
+                            mx1 = min(orig.shape[1], int(round(xa + x + 0.8 * w)))
+                            if mx1 > mx0 and my1 > my0:
+                                col_ink = (orig[my0:my1, mx0:mx1] > 0).sum(axis=0)
+                                if int(col_ink.max()) <= max(3, int(round(0.45 * sp))):
+                                    continue
                         ledgers.append(Ledger(xa + x, xa + x + w, yc, s.uid))
                         res = _erase_strip(res, orig, ya + y - 1, ya + y + h, xa + x - 1, xa + x + w + 1)
     return res, ledgers

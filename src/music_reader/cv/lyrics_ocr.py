@@ -1001,6 +1001,89 @@ def crop_and_clean_lyric_band(
     return crop_padded, (crop_x0, crop_y0, crop_x1, crop_y1), scale, pad
 
 
+def _recover_printed_hyphens(
+    lines: list[list[LyricToken]],
+    bw: np.ndarray,
+    sp: float,
+) -> list[list[LyricToken]]:
+    """Recover isolated printed syllable hyphens ``-`` that OCR engines drop in wide gaps.
+
+    Hymnals (such as the Finnish Virsikirja) frequently print a centered ``-`` under the
+    second note of a slur (e.g. ``o  -  dot - taa``, ``kau  -  nis``) or between widely
+    spaced syllables. Because OCR models ignore solitary tiny horizontal dashes floating
+    in whitespace, we inspect the binarized lyric row between consecutive tokens.
+    """
+    if not lines or bw is None or bw.size == 0:
+        return lines
+    h_img, w_img = bw.shape[:2]
+    out: list[list[LyricToken]] = []
+    for line in lines:
+        if len(line) < 2:
+            out.append(list(line))
+            continue
+        fixed = list(line)
+        for idx in range(len(fixed) - 1):
+            a = fixed[idx]
+            b = fixed[idx + 1]
+            if not a.text or not b.text:
+                continue
+            if a.text.endswith("-") or a.text[-1] in ".,!?;:…)\"'":
+                continue
+            # Continuation syllables of hyphenated words start with a lowercase letter
+            b_alpha = next((ch for ch in b.text if ch.isalpha()), "")
+            if not b_alpha or not b_alpha.islower():
+                continue
+
+            gx0 = max(0, int(round(a.x1 + 0.15 * sp)))
+            gx1 = min(w_img, int(round(b.x0 - 0.15 * sp)))
+            if gx1 - gx0 < max(3, int(round(0.28 * sp))) or gx1 - gx0 > int(round(14.0 * sp)):
+                continue
+
+            row_y0 = max(0, int(round(min(a.y0, b.y0))))
+            row_y1 = min(h_img, int(round(max(a.y1, b.y1))))
+            row_h = row_y1 - row_y0
+            if row_h < 4:
+                continue
+
+            # Inspect the full unclipped vertical row in the horizontal gap [gx0, gx1] so a
+            # clipped tall letter can never masquerade as a thin dash.
+            full_gap = (bw[row_y0:row_y1, gx0:gx1] > 0).astype(np.uint8)
+            if not full_gap.any():
+                continue
+            n_fg, _flab, fstats, _ = cv2.connectedComponentsWithStats(full_gap, connectivity=8)
+            gap_w = gx1 - gx0
+            found_dash = False
+            has_non_dash = False
+            for cid in range(1, n_fg):
+                cx = int(fstats[cid, cv2.CC_STAT_LEFT])
+                cy = int(fstats[cid, cv2.CC_STAT_TOP])
+                cw = int(fstats[cid, cv2.CC_STAT_WIDTH])
+                ch = int(fstats[cid, cv2.CC_STAT_HEIGHT])
+                area = int(fstats[cid, cv2.CC_STAT_AREA])
+                if area <= 2:
+                    continue
+                # Any component touching left/right border belongs to adjacent token glyphs
+                if cx == 0 or cx + cw >= gap_w:
+                    continue
+                cy_mid = cy + 0.5 * ch
+                is_dash = (
+                    max(3, int(round(0.22 * sp))) <= cw <= max(10, int(round(1.35 * sp)))
+                    and 1 <= ch <= min(max(4, int(round(0.32 * sp))), max(3, int(round(0.30 * row_h))))
+                    and cw >= 1.8 * ch
+                    and area / max(1, cw * ch) >= 0.50
+                    and 0.25 * row_h <= cy_mid <= 0.78 * row_h
+                )
+                if is_dash:
+                    found_dash = True
+                elif ch >= max(5, int(round(0.40 * row_h))) or area >= max(12, int(round(0.25 * sp * sp))):
+                    has_non_dash = True
+                    break
+            if found_dash and not has_non_dash:
+                fixed[idx] = LyricToken(a.text + "-", a.x0, a.y0, a.x1, a.y1)
+        out.append(fixed)
+    return out
+
+
 def extract_raster_lyric_lines(
     gray: np.ndarray,
     bw: np.ndarray,
@@ -1057,6 +1140,7 @@ def extract_raster_lyric_lines(
             s.spacing,
             is_bottom_footnote_zone=is_bottom_zone,
         )
+        lines = _recover_printed_hyphens(lines, bw, s.spacing)
         lines = _filter_chord_lines_near_next_staff(lines, s, next_s)
         if lines:
             out[s.uid] = lines
@@ -1088,19 +1172,58 @@ def attach_lyric_lines_to_staff_result(
     sp = res.staff.spacing
     note_xs = [it.x for it in note_items]
     max_dist = 4.5 * sp
+
+    # Build slur spans (start note -> end note x) and melisma/tie continuation mask so:
+    # 1) A syllable centered below a slur snaps to the slur_start note, never slur_stop.
+    # 2) Unaligned slur/tie continuations emit "_" (melisma extender) after a word-final
+    #    syllable, or "*" after a hyphenated syllable ("o-" + "*" -> MusicXML draws "-").
+    slur_spans: dict[int, float] = {}
+    continuation_mask = [False] * len(note_items)
+    open_slur: Optional[int] = None
+    for idx, it in enumerate(note_items):
+        if open_slur is not None:
+            continuation_mask[idx] = True
+            if it.slur_stop:
+                slur_spans[open_slur] = it.x
+                open_slur = None
+        if idx > 0 and note_items[idx - 1].tie_start:
+            continuation_mask[idx] = True
+            if idx - 1 not in slur_spans:
+                slur_spans[idx - 1] = it.x
+        if it.slur_start:
+            open_slur = idx
+            if idx + 1 < len(note_items):
+                slur_spans[idx] = note_items[idx + 1].x
+
     attached = False
     for line_tokens in lyric_lines:
         if not line_tokens:
             continue
-        aligned = align_tokens_to_notes(note_xs, line_tokens, max_dist=max_dist)
+        aligned = align_tokens_to_notes(
+            note_xs,
+            line_tokens,
+            max_dist=max_dist,
+            slur_spans=slur_spans,
+            continuation_mask=continuation_mask,
+            continuation_penalty=3.0 * sp,
+        )
         if not any(aligned):
             continue
         attached = True
+        last_syl = ""
         for idx, (it, syl) in enumerate(zip(note_items, aligned)):
-            if not syl and idx > 0 and note_items[idx - 1].tie_start:
-                it.lyrics.append("_")
+            if syl:
+                it.lyrics.append(syl)
+                last_syl = syl
+            elif continuation_mask[idx] and last_syl:
+                # Hyphenated mid-word syllable ("o-", "kau-") -> "*" so MusicXML/ABC draws
+                # the hyphen across the slurred note; non-hyphenated syllable -> "_" extender.
+                if last_syl.endswith("-"):
+                    it.lyrics.append("*")
+                else:
+                    it.lyrics.append("_")
             else:
-                it.lyrics.append(syl or "*")
+                it.lyrics.append("*")
         if add_marks:
             for tok in line_tokens:
                 res.marks.append({

@@ -2947,7 +2947,8 @@ def _detect_touching_arcs(
         if xR - xL < max(4, int(round(0.65 * sp))):
             continue
 
-        # Gather candidate masks (the two note components + any detached fragments spanning the gap)
+        # Gather candidate masks (the two note components + any non-barline component overlapping the gap)
+        bar_ids = {bc.id for bc in bars}
         src_comps: list[Comp] = []
         seen_ids: set[int] = set()
         for cid in (a.comp, b.comp):
@@ -2955,6 +2956,10 @@ def _detect_touching_arcs(
             if c_obj is not None and c_obj.mask is not None and cid not in seen_ids:
                 src_comps.append(c_obj)
                 seen_ids.add(cid)
+        for fc in comp_by_id.values():
+            if fc.id not in seen_ids and fc.id not in bar_ids and fc.mask is not None and fc.x1 > xL and fc.x0 < xR:
+                src_comps.append(fc)
+                seen_ids.add(fc.id)
         for fc in extra_arcs:
             if fc.mask is not None and fc.x1 > xL and fc.x0 < xR and fc.id not in seen_ids:
                 src_comps.append(fc)
@@ -2992,7 +2997,7 @@ def _detect_touching_arcs(
             xs_hit: list[int] = []
             ys_hit: list[float] = []
             ths_hit: list[int] = []
-            max_thick = max(2, int(round(0.42 * sp)))
+            max_thick = max(2, int(round(0.50 * sp)))
             stem_run = max(4, int(round(0.75 * sp)))
             for col in range(W):
                 col_mask = strip[:, col]
@@ -3009,13 +3014,13 @@ def _detect_touching_arcs(
                 ys_hit.append(0.5 * (ra + rb))
                 ths_hit.append(rb - ra + 1)
 
-            if len(xs_hit) < max(4, int(0.60 * W)):
+            if len(xs_hit) < max(4, int(0.58 * W)):
                 continue
-            # Must span from left third into right third of the gap
-            if xs_hit[0] > 0.28 * W or xs_hit[-1] < 0.72 * W:
+            # Must span across the middle from the left ~36% into the right ~64% of the gap
+            if xs_hit[0] > 0.36 * W or xs_hit[-1] < 0.64 * W:
                 continue
             # Reject thick beams (beams are thicker and straight; slurs/ties are thin and bowed)
-            if float(np.median(ths_hit)) > max(2.2, 0.34 * sp):
+            if float(np.median(ths_hit)) > max(2.4, 0.38 * sp):
                 continue
 
             ys_arr = np.asarray(ys_hit, dtype=float)
@@ -3028,11 +3033,14 @@ def _detect_touching_arcs(
             y_mid = float(np.median(ys_arr[mid_a:mid_b]))
             y_end = 0.5 * (y_left + y_right)
 
-            # Check genuine bow in the expected direction (smile for below, frown for above)
+            # Check genuine bow in the expected direction (smile for below, frown for above).
+            # On a sloped slur (e.g. descending 3rd A4->F#4), the lower endpoint may sit nearly
+            # level with the apex while the midpoint bows strongly away from the chord line.
             bow = (y_mid - y_end) if side == 1 else (y_end - y_mid)
             bow_l = (y_mid - y_left) if side == 1 else (y_left - y_mid)
             bow_r = (y_mid - y_right) if side == 1 else (y_right - y_mid)
-            if bow < max(1.0, 0.12 * sp) or bow_l < max(0.5, 0.05 * sp) or bow_r < max(0.5, 0.05 * sp):
+            min_side = 0.0 if abs(a.pos - b.pos) >= 2 else max(0.5, 0.05 * sp)
+            if bow < max(1.0, 0.12 * sp) or min(bow_l, bow_r) < min_side or max(bow_l, bow_r) < max(1.0, 0.10 * sp):
                 continue
             # Smooth curve check (not jumping wildly between unrelated ink fragments)
             if n_pts >= 4 and float(np.median(np.abs(np.diff(ys_arr)))) > max(1.5, 0.25 * sp):
@@ -3072,9 +3080,10 @@ def _tie_from_halves(
     for a, b in zip(ordered, ordered[1:]):
         if a.tie_start or a.slur_start:
             continue
-        if b.x - a.x > 7.5 * sp or b.x - a.x < 1.15 * sp:
-            continue
         same_pitch = a.pos == b.pos
+        max_span = 22.0 * sp if same_pitch else 7.5 * sp
+        if b.x - a.x > max_span or b.x - a.x < 1.15 * sp:
+            continue
         if not same_pitch and any(a.x + 0.3 * sp < bx < b.x - 0.3 * sp for bx in bar_xs):
             continue
         ny_a = 0.5 * (a.bbox[1] + a.bbox[3])

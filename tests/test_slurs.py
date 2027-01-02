@@ -135,3 +135,86 @@ def test_ocr_zero_as_o_hyphen_merge_and_centered_repeat_fold():
     assert len(folded) == 2
     assert [t.text for t in folded[0]] == ["ko-", "si", "Oi,", "mil-"]
     assert [t.text for t in folded[1]] == ["vii-", "vyt"]
+
+
+def test_remove_ledger_lines_preserves_below_staff_slur_and_removes_real_ledger():
+    from music_reader.cv.staff import remove_ledger_lines
+
+    sp = 12.0
+    staff = Staff(index=0, lines=[40.0, 52.0, 64.0, 76.0, 88.0], x0=10, x1=280, spacing=sp, thickness=1.5)
+    img = np.zeros((160, 300), dtype=np.uint8)
+
+    # 1. Real isolated C4 ledger line at y = 100 (staff.bottom + 1*sp, width 1.6*sp)
+    img[99:101, 40:60] = 255
+
+    # 2. Detached smile slur below staff whose flat apex grazes y = 100 (staff.bottom + 1*sp),
+    #    spanning 3.6*sp horizontally between two notes.
+    for x in range(130, 174):
+        t = (x - 152) / 22.0
+        y = int(round(100 - 7 * (t * t)))
+        img[y : y + 2, x] = 255
+
+    res, ledgers = remove_ledger_lines(img, [staff])
+    # Real C4 ledger line must be detected and erased
+    assert any(l.x0 <= 45 and l.x1 >= 55 for l in ledgers)
+    assert int((res[98:102, 42:58] > 0).sum()) == 0
+    # Slur apex must be preserved intact
+    assert int((res[98:103, 142:162] > 0).sum()) >= 20
+
+
+def test_slur_aware_lyric_alignment_and_printed_hyphen_recovery():
+    from music_reader.cv.lyrics_ocr import _recover_printed_hyphens, attach_lyric_lines_to_staff_result
+    from music_reader.lyrics import LyricToken
+
+    sp = 12.0
+    staff = Staff(index=0, lines=[20.0, 32.0, 44.0, 56.0, 68.0], x0=0, x1=360, spacing=sp, thickness=1.5)
+    res = StaffResult(staff)
+    # 5 notes: (n0, n1) slurred mid-word ("kaut-"), n2 ("ta"), (n3, n4) slurred monosyllable ("on")
+    n0 = Item("note", 60.0, (54, 40, 66, 52), 0.9, 1, pos=4, slur_start=True)
+    n1 = Item("note", 110.0, (104, 46, 116, 58), 0.9, 2, pos=3, slur_stop=True)
+    n2 = Item("note", 160.0, (154, 40, 166, 52), 0.9, 3, pos=4)
+    n3 = Item("note", 220.0, (214, 40, 226, 52), 0.9, 4, pos=4, slur_start=True)
+    n4 = Item("note", 270.0, (264, 46, 276, 58), 0.9, 5, pos=3, slur_stop=True)
+    res.items = [n0, n1, n2, n3, n4]
+
+    # Build a binarized lyric row containing a crisp printed "-" between "kaut" (centered under n0..n1!)
+    # and "ta" (under n2), and NO dash between "ta" and "on".
+    bw = np.zeros((160, 360), dtype=np.uint8)
+    # Printed hyphen "-" at x=122..130, y=104..106 (middle of lyric row y=96..114)
+    bw[104:106, 122:130] = 255
+    toks = [
+        LyricToken("kaut", 74.0, 96.0, 108.0, 114.0),  # cx=91, closer to n1(110) than n0(60)!
+        LyricToken("ta", 150.0, 96.0, 170.0, 114.0),
+        LyricToken("on", 238.0, 96.0, 258.0, 114.0),   # cx=248, centered under n3(220)..n4(270)
+    ]
+    recovered = _recover_printed_hyphens([toks], bw, sp)
+    assert [t.text for t in recovered[0]] == ["kaut-", "ta", "on"]
+
+    assert attach_lyric_lines_to_staff_result(res, recovered) is True
+    # "kaut-" must snap to n0 (slur_start), NOT n1 (slur_stop); n1 gets "*" (hyphenated continuation).
+    # "on" must snap to n3 (slur_start); n4 gets "_" (melisma extender for non-hyphenated syllable).
+    assert [it.lyrics[0] for it in [n0, n1, n2, n3, n4]] == ["kaut-", "*", "ta", "on", "_"]
+
+
+def test_virsikirja_030_recognizes_all_four_slurs_and_slur_lyrics():
+    p = Path(r"C:\Users\jsilv\musicus-data\sources\virsikirja\virsikirja-030\score.png")
+    if not p.exists():
+        pytest.skip("external virsikirja corpus not present")
+    from music_reader.backends import RecognitionOptions, get_backend
+    from music_reader.pdfinput import Document
+
+    res = get_backend("classical").recognize(Document(p), RecognitionOptions(lyrics_mode="ocr"))
+    abc = export(res.score, "abc")
+    mxml = export(res.score, "musicxml")
+    assert "(E C)" in abc
+    assert "(G \"A\"E)" in abc or "(G E)" in abc
+    assert "(A F)" in abc
+    assert "(G E)" in abc
+    assert mxml.count("<slur ") == 8  # 4 start + 4 stop
+    # "kaut-" must align to A4 (slur_start) of measure 10, not F#4 (slur_stop)
+    m10_notes = [e for e in res.score.melody.measures[9].events if e.kind == "note"]
+    assert m10_notes[0].slur_start is True
+    assert m10_notes[0].lyrics and m10_notes[0].lyrics[0] == "kaut-"
+    assert m10_notes[1].slur_stop is True
+    assert m10_notes[1].lyrics and m10_notes[1].lyrics[0] == "*"
+

@@ -219,8 +219,19 @@ def align_tokens_to_notes(
     note_xs: Sequence[float],
     tokens: Sequence[LyricToken],
     max_dist: float,
+    *,
+    slur_spans: Optional[dict[int, float]] = None,
+    continuation_mask: Optional[Sequence[bool]] = None,
+    continuation_penalty: float = 0.0,
 ) -> list[str]:
     """Monotonically align positioned lyric tokens to note x-coordinates.
+
+    When ``slur_spans`` (mapping ``slur_start`` note index -> end-note x-coordinate) and
+    ``continuation_mask`` (True for slur/tie continuation notes) are provided:
+    - A syllable placed below or centered under a slur snaps to the ``slur_start`` note.
+    - Slur/tie continuation notes incur ``continuation_penalty`` so a single melisma syllable
+      never steals the continuation note, while genuine multi-syllable optional ties can still
+      align every printed syllable.
 
     Returns a list of length ``len(note_xs)`` with the aligned token text or ``""``.
     """
@@ -244,9 +255,25 @@ def align_tokens_to_notes(
             best_val = dp[j][i - 1]
             best_c = 0  # skipped note i-1
             # Option 2: match token j-1 to note i-1
-            d = abs(note_xs[i - 1] - tok_x)
+            note_idx = i - 1
+            nx = note_xs[note_idx]
+            if slur_spans and note_idx in slur_spans:
+                end_x = slur_spans[note_idx]
+                mid_x = 0.5 * (nx + end_x)
+                if nx <= tok_x <= mid_x:
+                    # Token sits directly under the note or centered under the slur arc
+                    d = 0.05 * (tok_x - nx)
+                else:
+                    d = min(abs(nx - tok_x), abs(mid_x - tok_x))
+            else:
+                d = abs(nx - tok_x)
             if d <= max_dist:
-                cand = dp[j - 1][i - 1] + d
+                pen = (
+                    continuation_penalty
+                    if (continuation_mask is not None and note_idx < len(continuation_mask) and continuation_mask[note_idx])
+                    else 0.0
+                )
+                cand = dp[j - 1][i - 1] + d + pen
                 if cand < best_val:
                     best_val = cand
                     best_c = 1
@@ -311,15 +338,27 @@ def align_syllables_to_events(
     # - Lower if note k is short (<= 1/8) or follows a note of same/longer duration
     # - Lower if note_ink_priors indicates no lyric ink below note k
     skip_cost = []
+    in_slur_note = [False] * n
+    cur_slur = False
+    for idx, ev in enumerate(notes):
+        if cur_slur:
+            in_slur_note[idx] = True
+            if ev.slur_stop:
+                cur_slur = False
+        if ev.slur_start:
+            cur_slur = True
     for k, idx in enumerate(eligible):
         ev = notes[idx]
         c = 1.0
-        if ev.duration <= 0.125:
-            c -= 0.35
-        if k > 0 and notes[eligible[k - 1]].duration >= ev.duration:
-            c -= 0.15
-        if note_ink_priors is not None and idx < len(note_ink_priors):
-            c += 0.6 if note_ink_priors[idx] else -0.4
+        if in_slur_note[idx] or ev.slur_stop:
+            c = 0.08
+        else:
+            if ev.duration <= 0.125:
+                c -= 0.35
+            if k > 0 and notes[eligible[k - 1]].duration >= ev.duration:
+                c -= 0.15
+            if note_ink_priors is not None and idx < len(note_ink_priors):
+                c += 0.6 if note_ink_priors[idx] else -0.4
         skip_cost.append(max(0.05, c))
 
     inf = 1e18
