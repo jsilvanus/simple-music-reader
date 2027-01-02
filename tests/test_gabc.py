@@ -168,6 +168,41 @@ def test_gabc_modern_score_auto_clef_and_cli(tmp_path: Path):
     assert "name: mel;" in txt and "%%" in txt
 
 
+def test_gabc_modern_sharp_key_transposes_cleanly_without_sharps():
+    # D major melody with slurred (E4->C#4) and (A4->F#4) like Virsi 30:
+    # transposes cleanly to C major (D->C, E->D, F#->E, C#->B) with zero '#' sharp glyphs,
+    # while preserving exact melodic intervals and any true chromatic out-of-key accidental.
+    m0 = Measure(
+        0,
+        clef="treble",
+        events=[
+            _note("D4", lyrics=["Maa"]),
+            _note("E4", lyrics=["kau-"]),
+            _note("C#4", lyrics=["*"]),
+            _note("D4", lyrics=["nis,"]),
+            _note("A4", lyrics=["kaut-"]),
+            _note("F#4", lyrics=["*"]),
+            _note("G4", lyrics=["ta"]),
+        ],
+    )
+    score = Score(key=KeySignature(2), voices=[Voice("1", "melody", [m0])], notation="modern")
+    gabc = export_gabc(score, title="Virsi 30")
+    assert "#" not in gabc
+    midis = _parse_gabc_midis(gabc)
+    orig = [e.pitch.midi for e in m0.events]
+    # Exact melodic intervals preserved
+    assert [b - a for a, b in zip(midis, midis[1:])] == [b - a for a, b in zip(orig, orig[1:])]
+
+    # Out-of-key chromatic flat-7 (C natural in D major) becomes B-flat (x) in C major
+    m_chr = Measure(0, clef="treble", events=[_note("D4"), _note("C4"), _note("B3")])
+    sc_chr = Score(key=KeySignature(2), voices=[Voice("1", "melody", [m_chr])], notation="modern")
+    gabc_chr = export_gabc(sc_chr, title="Chromatic")
+    assert "x" in gabc_chr.split("%%\n", 1)[1]
+    midis_chr = _parse_gabc_midis(gabc_chr)
+    orig_chr = [e.pitch.midi for e in m_chr.events]
+    assert [b - a for a, b in zip(midis_chr, midis_chr[1:])] == [b - a for a, b in zip(orig_chr, orig_chr[1:])]
+
+
 def test_gabc_roundtrip_gregobase_sample():
     gb_dir = Path(r"C:\Users\jsilv\musicus-data\sources\gregobase-liber")
     sample = gb_dir / "gb_0001.pdf"

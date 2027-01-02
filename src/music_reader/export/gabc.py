@@ -28,7 +28,45 @@ _DIVISIO_TOKEN = {
 }
 
 
-def _choose_clef_and_shift(voice: Voice | None, initial_clef: str | None) -> tuple[str, int]:
+_NATURAL_SEMITONES = (0, 2, 4, 5, 7, 9, 11)
+
+
+def _diatonic_transposition_to_c(fifths: int) -> tuple[int, int]:
+    """Return ``(delta_diatonic, delta_semitones)`` to transpose a key of ``fifths`` to 0 sharps/flats.
+
+    Native Gregorian keys (``fifths in (0, -1)``) return ``(0, 0)`` untouched.
+    """
+    if fifths in (0, -1):
+        return 0, 0
+    k = -fifths
+    d = k * 4
+    s = k * 7
+    while d > 3:
+        d -= 7
+        s -= 12
+    while d < -3:
+        d += 7
+        s += 12
+    return d, s
+
+
+def _transpose_pitch(p: Pitch, delta_diatonic: int, delta_semitones: int) -> Pitch:
+    if delta_diatonic == 0 and delta_semitones == 0:
+        return p
+    d_new = p.diatonic + delta_diatonic
+    midi_new = p.midi + delta_semitones
+    octave = d_new // 7
+    step_idx = d_new % 7
+    natural_midi = (octave + 1) * 12 + _NATURAL_SEMITONES[step_idx]
+    alter_new = midi_new - natural_midi
+    return Pitch.from_diatonic(d_new, alter_new)
+
+
+def _choose_clef_and_shift(
+    voice: Voice | None,
+    initial_clef: str | None,
+    delta_diatonic: int = 0,
+) -> tuple[str, int]:
     """Return ``(gabc_clef, octave_shift_diatonic)`` for a voice.
 
     If ``initial_clef`` is already a 4-line Gregorian clef (``c1..c4``, ``f1..f4``),
@@ -40,7 +78,11 @@ def _choose_clef_and_shift(voice: Voice | None, initial_clef: str | None) -> tup
         return initial_clef, 0
     if voice is None:
         return "c4", 0
-    diatonics = [e.pitch.diatonic for e in voice.events() if e.kind == "note" and e.pitch is not None]
+    diatonics = [
+        e.pitch.diatonic + delta_diatonic
+        for e in voice.events()
+        if e.kind == "note" and e.pitch is not None
+    ]
     if not diatonics:
         return "c4", 0
 
@@ -92,9 +134,12 @@ def _note_gabc(
     diatonic_shift: int,
     key_b_flat: bool,
     active_acc: dict[int, int],
+    *,
+    transpose_d: int = 0,
+    transpose_s: int = 0,
 ) -> str:
     assert e.pitch is not None
-    p = e.pitch
+    p = _transpose_pitch(e.pitch, transpose_d, transpose_s)
     d = p.diatonic + diatonic_shift
     letter = _pitch_to_gabc_letter(p, clef, diatonic_shift)
     in_force = active_acc.get(d, -1 if (key_b_flat and d % 7 == 6) else 0)
@@ -150,8 +195,15 @@ def export_gabc(score: Score, title: str | None = None, verse: int = 0) -> str:
             if init_clef:
                 break
 
-    clef, shift = _choose_clef_and_shift(voice, init_clef)
-    key_b_flat = score.key.fifths == -1
+    # For modern 5-line scores in sharp or multi-flat keys, transpose to Gregorian diatonic
+    # notation (0 sharps/flats) so key-signature sharps do not clutter neumes with medieval
+    # diagonal '#' glyphs while preserving exact melodic intervals and chromatic accidentals.
+    is_native_chant = score.notation == "chant" or init_clef in _GABC_CLEF_BASE
+    transpose_d, transpose_s = (
+        (0, 0) if is_native_chant else _diatonic_transposition_to_c(score.key.fifths)
+    )
+    clef, shift = _choose_clef_and_shift(voice, init_clef, delta_diatonic=transpose_d)
+    key_b_flat = (score.key.fifths == -1) if (transpose_d == 0 and transpose_s == 0) else False
     active_acc: dict[int, int] = {}
 
     # Check if the melody has any usable lyric syllables on the requested verse.
@@ -198,17 +250,35 @@ def export_gabc(score: Score, title: str | None = None, verse: int = 0) -> str:
             active_acc.clear()
             tokens.append(f" ({_clef_token(clef, key_b_flat)})")
         if m.key_fifths is not None:
-            new_b_flat = m.key_fifths == -1
-            if new_b_flat != key_b_flat:
-                flush_syllable(force_space=True)
-                key_b_flat = new_b_flat
-                active_acc.clear()
-                tokens.append(f" ({_clef_token(clef, key_b_flat)})")
+            if is_native_chant:
+                new_b_flat = m.key_fifths == -1
+                if new_b_flat != key_b_flat:
+                    flush_syllable(force_space=True)
+                    key_b_flat = new_b_flat
+                    active_acc.clear()
+                    tokens.append(f" ({_clef_token(clef, key_b_flat)})")
+            else:
+                new_td, new_ts = _diatonic_transposition_to_c(m.key_fifths)
+                new_b_flat = (m.key_fifths == -1) if (new_td == 0 and new_ts == 0) else False
+                if (new_td, new_ts) != (transpose_d, transpose_s) or new_b_flat != key_b_flat:
+                    flush_syllable(force_space=True)
+                    transpose_d, transpose_s = new_td, new_ts
+                    key_b_flat = new_b_flat
+                    active_acc.clear()
+                    tokens.append(f" ({_clef_token(clef, key_b_flat)})")
 
         for e in m.events:
             if e.kind != "note" or e.pitch is None:
                 continue
-            g = _note_gabc(e, clef, shift, key_b_flat, active_acc)
+            g = _note_gabc(
+                e,
+                clef,
+                shift,
+                key_b_flat,
+                active_acc,
+                transpose_d=transpose_d,
+                transpose_s=transpose_s,
+            )
             if not has_lyrics:
                 tokens.append(f" ({g})")
                 continue
