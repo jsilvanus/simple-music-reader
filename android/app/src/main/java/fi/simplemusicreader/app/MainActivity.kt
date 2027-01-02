@@ -84,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import fi.simplemusicreader.app.input.ShakeToReportEffect
 import fi.simplemusicreader.app.model.ExportFormat
 import fi.simplemusicreader.app.model.RecognitionPreset
 import fi.simplemusicreader.app.ui.ScoreUiState
@@ -92,6 +93,7 @@ import fi.simplemusicreader.app.ui.WebViewCommand
 import fi.simplemusicreader.app.ui.components.DiagnosticsSheet
 import fi.simplemusicreader.app.ui.components.FormatActionBar
 import fi.simplemusicreader.app.ui.components.HomeScreen
+import fi.simplemusicreader.app.ui.components.ProblemReportDialog
 import fi.simplemusicreader.app.ui.components.RenameScoreDialog
 import fi.simplemusicreader.app.ui.components.ScoreWebView
 import fi.simplemusicreader.app.ui.components.SourceImagePane
@@ -191,7 +193,17 @@ fun SimurAppScreen(
 
     var showDiagnostics by remember { mutableStateOf(false) }
     var showRenameActive by remember { mutableStateOf(false) }
+    var showProblemReport by remember { mutableStateOf(false) }
+    var shakeToReportEnabled by remember { mutableStateOf(true) }
     var pendingSaveFormat by remember { mutableStateOf<ExportFormat?>(null) }
+
+    ShakeToReportEffect(
+        enabled = shakeToReportEnabled && !showProblemReport && !showDiagnostics && !showRenameActive && !uiState.isProcessing,
+        onShake = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            showProblemReport = true
+        },
+    )
 
     BackHandler(enabled = !uiState.showHome) {
         viewModel.navigateHome()
@@ -615,15 +627,40 @@ fun SimurAppScreen(
         )
     }
 
+    if (showProblemReport) {
+        val pageIdx = uiState.currentPageIndex.coerceIn(0, maxOf(0, uiState.sourceBitmaps.size - 1))
+        ProblemReportDialog(
+            sourceBitmap = if (!uiState.showHome) uiState.sourceBitmaps.getOrNull(pageIdx) else null,
+            overlayBitmap = if (!uiState.showHome) uiState.overlayBitmaps.getOrNull(pageIdx) else null,
+            pageIndex = pageIdx,
+            score = if (!uiState.showHome) uiState.score else null,
+            preset = uiState.preset,
+            cameraMode = uiState.cameraMode,
+            lyricsMode = uiState.lyricsMode,
+            onCopyReport = { reportJson, summaryLabel ->
+                val clipboard =
+                    context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Simur Problem Report", reportJson))
+                scope.launch {
+                    snackbarHostState.showSnackbar(summaryLabel)
+                }
+            },
+            onDismiss = { showProblemReport = false },
+        )
+    }
+
     if (showDiagnostics) {
         DiagnosticsSheet(
             score = uiState.score,
             pageCount = uiState.sourceBitmaps.size,
             cameraMode = uiState.cameraMode,
             lyricsMode = uiState.lyricsMode,
+            shakeToReport = shakeToReportEnabled,
             canRerun = !uiState.showHome && uiState.sourcePagesPng.isNotEmpty() && !uiState.isProcessing,
             onToggleCameraMode = viewModel::setCameraMode,
             onSelectLyricsMode = viewModel::setLyricsMode,
+            onToggleShakeToReport = { shakeToReportEnabled = it },
+            onOpenProblemReport = { showProblemReport = true },
             onRerunRecognition = viewModel::rerunRecognition,
             onDismiss = { showDiagnostics = false },
         )

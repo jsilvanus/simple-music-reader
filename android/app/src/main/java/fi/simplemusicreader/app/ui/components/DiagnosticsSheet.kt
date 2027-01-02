@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -19,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -56,9 +58,12 @@ fun DiagnosticsSheet(
     pageCount: Int,
     cameraMode: Boolean,
     lyricsMode: LyricsMode,
+    shakeToReport: Boolean,
     canRerun: Boolean,
     onToggleCameraMode: (Boolean) -> Unit,
     onSelectLyricsMode: (LyricsMode) -> Unit,
+    onToggleShakeToReport: (Boolean) -> Unit,
+    onOpenProblemReport: () -> Unit,
     onRerunRecognition: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -143,6 +148,39 @@ fun DiagnosticsSheet(
                         )
                     }
                 }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Shake to Report Problem", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Shake phone to highlight a problem area and copy a report",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = shakeToReport,
+                    onCheckedChange = onToggleShakeToReport,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenProblemReport()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.BugReport, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Report a Problem")
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
